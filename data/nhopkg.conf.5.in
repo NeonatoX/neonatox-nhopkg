@@ -300,12 +300,13 @@ Default:
 .B NHOPKG_MACHINE
 CPU tuning target (e.g. sandybridge, native, generic, x86-64).
 Default:
-.I sandybridge
+.I generic
 .TP
 .B NHOPKG_CFLAGS
 Base C compiler flags. Machine target is appended automatically.
+With a musl build (\-D libc=musl), \-D_GNU_SOURCE is appended as well.
 Default:
-.I "-O2 -pipe -march=x86-64"
+.I "-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"
 .TP
 .B NHOPKG_CXXFLAGS
 C++ compiler flags. If empty, defaults to NHOPKG_CFLAGS.
@@ -320,7 +321,7 @@ Default:
 .B NHOPKG_LDFLAGS
 Linker flags.
 Default:
-.I "-Wl,-O1"
+.I "-Wl,-O1 -Wl,--as-needed -Wl,-z,relro"
 .TP
 .B NHOPKG_BUILD_JOBS
 Parallel build jobs. If empty, auto-detected as nproc \(en 2 (minimum 1).
@@ -457,11 +458,11 @@ NHOPKG_GIT_SOURCES=https://gitlab.com/neonatox-sources
 NHOPKG_GETTEXT=yes
 
 # --- Build configuration ---
-NHOPKG_MACHINE="sandybridge"
-NHOPKG_CFLAGS="-O2 -pipe -march=x86-64"
-NHOPKG_CXXFLAGS=""
+NHOPKG_MACHINE="generic"
+NHOPKG_CFLAGS="-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"
+NHOPKG_CXXFLAGS="$NHOPKG_CFLAGS"
 NHOPKG_CPPFLAGS=""
-NHOPKG_LDFLAGS="-Wl,-O1"
+NHOPKG_LDFLAGS="-Wl,-O1 -Wl,--as-needed -Wl,-z,relro"
 NHOPKG_BUILD_JOBS=""
 NHOPKG_MAKEFLAGS=""
 NHOPKG_CMAKE_BUILD_PARALLEL_LEVEL=""
