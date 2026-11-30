@@ -293,8 +293,8 @@ TEXTDOMAINDIR=@localedir@
 # Empty = generic
 NHOPKG_MACHINE="generic"
 
-# Compiler flags
-NHOPKG_CFLAGS="-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"
+# Compiler flags (musl builds get -D_GNU_SOURCE appended by Meson)
+NHOPKG_CFLAGS="-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3@NHOPKG_EXTRA_CFLAGS@"
 NHOPKG_CXXFLAGS="$NHOPKG_CFLAGS"
 NHOPKG_CPPFLAGS=""
 

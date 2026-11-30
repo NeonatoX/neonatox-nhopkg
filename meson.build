@@ -165,10 +165,12 @@ endif
 if libc_variant == 'musl'
   nhohold = 'nhopkg bash musl gcc'
   active_repos = 'core extra'
+  nhopkg_extra_cflags = ' -D_GNU_SOURCE'
   # multilib no aplica para musl
 else
   nhohold = 'nhopkg bash glibc gcc'
   active_repos = 'core extra multilib'
+  nhopkg_extra_cflags = ''
 endif
 
 # === Configuración para sustitución en archivos .in ===
@@ -197,6 +199,7 @@ conf.set('NHOPKG_GIT_BRANCH', get_option('git-branch'))
 conf.set('BINLOCATE', binlocate)
 conf.set('NHOHOLD', nhohold)
 conf.set('NHOPKG_ACTIVE_REPOS', active_repos)
+conf.set('NHOPKG_EXTRA_CFLAGS', nhopkg_extra_cflags)
 conf.set('NHOPKG_USE_BUSYBOX', use_busybox == 'yes' ? 'yes' : 'no')
 conf.set('NHOPKG_DOWNLOAD_JOBS', download_jobs)
 

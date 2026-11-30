@@ -181,7 +181,7 @@ Variables leídas por nhopkg y exportadas antes de la ejecución de `nbuild()`. 
 | Variable | Valor por defecto | Descripción |
 |---|---|---|
 | `NHOPKG_MACHINE` | `generic` | Objetivo de optimización de CPU (p. ej. `sandybridge`, `native`, `generic`, `x86-64`). Si está vacía o comentada, nhopkg usa `generic` |
-| `NHOPKG_CFLAGS` | `"-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"` | Flags base del compilador C (se añade el objetivo de máquina) |
+| `NHOPKG_CFLAGS` | `"-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"` | Flags base del compilador C (se añade el objetivo de máquina). Las compilaciones configuradas con `-D libc=musl` añaden además `-D_GNU_SOURCE` |
 | `NHOPKG_CXXFLAGS` | `$NHOPKG_CFLAGS` | Flags del compilador C++. Si está vacío, usa `NHOPKG_CFLAGS` |
 | `NHOPKG_CPPFLAGS` | `""` (vacío) | Flags del preprocesador C |
 | `NHOPKG_LDFLAGS` | `"-Wl,-O1 -Wl,--as-needed -Wl,-z,relro"` | Flags del enlazador |

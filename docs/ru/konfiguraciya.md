@@ -175,7 +175,7 @@ URL репозиториев могут содержать несколько з
 | Переменная | По умолчанию | Описание |
 |---|---|---|
 | `NHOPKG_MACHINE` | `generic` | Целевой уровень оптимизации CPU (например, `generic`, `sandybridge`, `native`, `x86-64`). Если пусто, nhopkg использует `generic` |
-| `NHOPKG_CFLAGS` | `"-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"` | Базовые флаги компилятора C |
+| `NHOPKG_CFLAGS` | `"-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"` | Базовые флаги компилятора C. При сборке с `-D libc=musl` дополнительно добавляется `-D_GNU_SOURCE` |
 | `NHOPKG_CXXFLAGS` | `$NHOPKG_CFLAGS` | Флаги компилятора C++. Если пусто, по умолчанию используются `NHOPKG_CFLAGS` |
 | `NHOPKG_CPPFLAGS` | `""` (пусто) | Флаги препроцессора C |
 | `NHOPKG_LDFLAGS` | `"-Wl,-O1 -Wl,--as-needed -Wl,-z,relro"` | Флаги компоновщика |

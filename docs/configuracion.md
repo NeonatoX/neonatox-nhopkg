@@ -181,7 +181,7 @@ Variables read by nhopkg and exported before `nbuild()` execution. Used when bui
 | Variable | Default | Description |
 |---|---|---|
 | `NHOPKG_MACHINE` | `generic` | CPU tuning target (e.g. `generic`, `sandybridge`, `native`, `x86-64`). If empty, nhopkg falls back to `generic` |
-| `NHOPKG_CFLAGS` | `"-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"` | Base C compiler flags |
+| `NHOPKG_CFLAGS` | `"-O2 -pipe -fstack-protector-strong -D_FORTIFY_SOURCE=3"` | Base C compiler flags. Builds configured with `-D libc=musl` also get `-D_GNU_SOURCE` appended |
 | `NHOPKG_CXXFLAGS` | `$NHOPKG_CFLAGS` | C++ compiler flags. If empty, defaults to `NHOPKG_CFLAGS` |
 | `NHOPKG_CPPFLAGS` | `""` (empty) | C preprocessor flags |
 | `NHOPKG_LDFLAGS` | `"-Wl,-O1 -Wl,--as-needed -Wl,-z,relro"` | Linker flags |
