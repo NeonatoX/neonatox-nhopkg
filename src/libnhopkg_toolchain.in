@@ -32,6 +32,9 @@
 # Functions provided:
 #   nhopkg_toolchain_detect()            Locate/cache the cross toolchain (preflight)
 #   nhopkg_toolchain_setup()             Export the cross toolchain environment
+#   nhopkg_toolchain_check_arch()        Verify the ELF arch of a built package
+#   nhopkg_toolchain_elf_machine()       Read an ELF machine (readelf/neoelf)
+#   nhopkg_toolchain_normalize_machine() Normalize a machine name
 #   nhopkg_toolchain_normalize_target()  Normalize a target arch name
 ###############################################################################
 
@@ -71,6 +74,99 @@ nhopkg_toolchain_normalize_target()
 		riscv|riscv64)		echo "riscv64" ;;
 		*)			echo "" ;;
 	esac
+}
+
+# ---------------------------------------------------------
+# nhopkg_toolchain_normalize_machine()
+# Description: Maps a machine name reported by readelf (localized to C) or by
+#    neoelf to the same normalized name as the target.
+# Parameters: $1  Machine string
+# Returns: normalized name on stdout, empty if unknown
+# ---------------------------------------------------------
+nhopkg_toolchain_normalize_machine()
+{
+	case "$1" in
+		AArch64|aarch64)					echo "aarch64" ;;
+		"Advanced Micro Devices X86-64"|x86_64|X86-64|x86-64)	echo "x86_64" ;;
+		ARM|arm)						echo "arm" ;;
+		RISC-V|RISC-V64|riscv|riscv64)				echo "riscv64" ;;
+		*)							echo "" ;;
+	esac
+}
+
+# ---------------------------------------------------------
+# nhopkg_toolchain_elf_machine()
+# Description: Reads the machine type of an ELF file. Uses readelf first
+#    (forced to C so "Machine:" is not translated), and neoelf as fallback.
+# Parameters: $1  ELF file
+# Returns: machine string on stdout (may be empty if neither tool works)
+# ---------------------------------------------------------
+nhopkg_toolchain_elf_machine()
+{
+	local file="$1"
+	local machine=""
+
+	if command -v readelf > /dev/null 2>&1; then
+		machine=$(LC_ALL=C readelf -h "${file}" 2>/dev/null \
+			| awk -F': *' '/^[[:space:]]*Machine:/{gsub(/^[[:space:]]+|[[:space:]]+$/,"",$2); print $2; exit}')
+	fi
+	# Fallback: neoelf (its --machine output does not depend on the locale).
+	if [[ -z "${machine}" ]] && command -v neoelf > /dev/null 2>&1; then
+		machine=$(neoelf --machine "${file}" 2>/dev/null | head -n 1)
+	fi
+	printf '%s\n' "${machine}"
+}
+
+# ---------------------------------------------------------
+# nhopkg_toolchain_check_arch()
+# Description: Read-only pass over the files installed by the package. Every
+#    ELF must match the target architecture. Never modifies the binaries.
+# Parameters: $1  installed.log path (one relative path per line)
+#             $2  staging prefix (empty or "${NHOPACKAGING}/")
+#             $3  target architecture (NHOPKG_TARGET_ARCH)
+# Returns: 0 if every ELF matches (or none found), 1 on a mismatch
+# ---------------------------------------------------------
+nhopkg_toolchain_check_arch()
+{
+	local list="$1"
+	local prefix="$2"
+	local target="$3"
+	local expected file path machine files=0 mismatch=0
+
+	expected=$(nhopkg_toolchain_normalize_target "${target}")
+	if [[ -z "${expected}" ]]; then
+		echog " * Warning: --check-arch: unknown target arch '${target}', skipping ELF verification." >&2
+		return 0
+	fi
+	if ! command -v readelf > /dev/null 2>&1 && ! command -v neoelf > /dev/null 2>&1; then
+		echog " * Warning: --check-arch: neither readelf nor neoelf found, skipping ELF verification." >&2
+		return 0
+	fi
+
+	while IFS= read -r file; do
+		path="${prefix}${file}"
+		[[ -f "${path}" && -r "${path}" ]] || continue
+		# ELF check (same magic test used by --strip-binaries).
+		[[ "$(head -c 4 "${path}" 2>/dev/null)" != $'\x7fELF' ]] && continue
+
+		files=$((files + 1))
+		machine=$(nhopkg_toolchain_elf_machine "${path}")
+		if [[ -z "${machine}" ]]; then
+			echog " * Warning: --check-arch: unable to read the ELF machine of ${file}, skipping." >&2
+			continue
+		fi
+		if [[ "$(nhopkg_toolchain_normalize_machine "${machine}")" != "${expected}" ]]; then
+			echog " *** --check-arch: ${file} is '${machine}', expected arch '${target}'." >&2
+			mismatch=$((mismatch + 1))
+		fi
+	done < "${list}"
+
+	if (( mismatch > 0 )); then
+		echog " *** --check-arch failed: ${mismatch} ELF file(s) do not match '${target}'." >&2
+		return 1
+	fi
+	echog " --- --check-arch: ${files} ELF file(s) verified for '${target}'."
+	return 0
 }
 
 # ---------------------------------------------------------

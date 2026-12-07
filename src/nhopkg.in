@@ -434,6 +434,7 @@ nhopkg_help()
 	echog " --lib32\tBuild only the lib32 split package, skipping the base build (with -b/-C)."
 	echog " --packaging\tBuild .nho into a temp DESTDIR without installing anything on the live system (with -b/-C)."
 	echog " --arch <arch>\tTarget arch for # Arch: and the .nho filename; enables cross-compilation (only with --packaging)."
+	echog " --check-arch\tVerify the built ELF files match --arch before creating the .nho (only with --arch)."
 	echog " --verify-package-signature\tVerify the GPG signature of the package before installing it."
 	echog " --no-verify-package-signature\tSkip signature verification."
 	echog " --purge\tRemove inverse dependencies of package."
@@ -2004,6 +2005,18 @@ build_make_binary_package()
 
 			echog "\t** Stripped $processed ELF files"
 		fi
+		# Optional read-only architecture validation of the built ELF files.
+		# Runs after stripping and before the .nho is created; it never modifies
+		# the binaries.
+		if [[ "${NHOPKG_CHECK_ARCH}" = "yes" ]]; then
+			if ! nhopkg_toolchain_check_arch \
+				"${NHOPKG_TMPDIR}/.${PKG_DISPLAY_NAME}-${pkgversion}-${pkgrevision}-installed.log" \
+				"${_srch_prefix}" "${NHOPKG_TARGET_ARCH}"; then
+				echog " *** Refusing to create a package with binaries of the wrong architecture." >&2
+				cleanup_tmp_dir
+				exit 1
+			fi
+		fi
 	# Package and compress files.
 	echog " --- Compressing package."
 		# The options must be explicit ("-c -p"). The old-style "cp" bundling is
@@ -2519,8 +2532,9 @@ SPLIT_BASE_ONLY="no"
 SPLIT_ONLY_PARTS=""
 SPLIT_SKIP_PARTS=""
 SPLIT_LIB32_ONLY="no"
+NHOPKG_CHECK_ARCH="no"
 SHORTOPTIONS="RiSdXrBbklno:wxst:UehuvCyp"
-LONGOPTIONS="recursive,root:,no-check-deps,no-check-arch,no-check-sha256,force-check-deps,force-check-arch,force-check-sha256,install,super-install,dios,remove,backup,purge,build,check,list,info,output:,show,update-shooters,search,list-repo,update,clean,help,license,license-all,version,update-db,verbose,super-build,sign-package,no-sign-package,verify-package-signature,no-verify-package-signature,upgrade,strip-binaries,preserve-files,base,split:,no-split:,lib32,packaging,arch:"
+LONGOPTIONS="recursive,root:,no-check-deps,no-check-arch,no-check-sha256,force-check-deps,force-check-arch,force-check-sha256,install,super-install,dios,remove,backup,purge,build,check,list,info,output:,show,update-shooters,search,list-repo,update,clean,help,license,license-all,version,update-db,verbose,super-build,sign-package,no-sign-package,verify-package-signature,no-verify-package-signature,upgrade,strip-binaries,preserve-files,base,split:,no-split:,lib32,packaging,arch:,check-arch"
 NHPARAMS=$(getopt -o ${SHORTOPTIONS} -l ${LONGOPTIONS} -n ${NHNAME} -- "$@")
 if [[ "${?}" != "0" ]]; then
 	nhopkg_usage
@@ -2778,6 +2792,11 @@ while [[ "${1}" != "--" ]]; do
 			NHOPKG_TARGET_ARCH_CLI="yes"
 			shift
 		;;
+		--check-arch)
+			shift
+			# Verify the architecture of the built ELF files (only with --arch).
+			NHOPKG_CHECK_ARCH="yes"
+		;;
 		-s|--search)
 			shift
 			if [[ -z "${NHOPKG_OPTION}" ]]; then
@@ -2926,6 +2945,12 @@ fi
 # variable NHOPKG_TARGET_ARCH is ignored outside packaging too.
 if [[ "${NHOPKG_TARGET_ARCH_CLI}" = "yes" && "${NHOPKG_PACKAGING}" != "yes" ]]; then
 	echog " * The --arch option is only valid combined with --packaging (or NHOPKG_PACKAGING=yes)." >&2
+	exit 1
+fi
+# --check-arch validates the architecture of the ELF files produced, so it only
+# makes sense together with --arch (which selects the expected architecture).
+if [[ "${NHOPKG_CHECK_ARCH}" = "yes" && "${NHOPKG_TARGET_ARCH_CLI}" != "yes" ]]; then
+	echog " * The --check-arch option is only valid together with --arch." >&2
 	exit 1
 fi
 # Preflight: when --arch selects a foreign architecture, locate the cross
