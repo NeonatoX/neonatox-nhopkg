@@ -83,6 +83,22 @@ When enabled, nhopkg prepends `/usr/lib/nhopkg/bin/` to `PATH` at runtime. This 
 
 `tar` is deliberately not linked: BusyBox tar rejects hard links with absolute targets and aborted binary package extraction when it shadowed GNU tar. Package scripts use the target's own `tar`.
 
+### Managing extra applets
+
+The curated applet list (`RAW_APPLETS`) is provisioned by nhopkg and is **not** manageable at runtime. To add or remove BusyBox applets beyond that list, use:
+
+```bash
+# Enable one or more extra applets (persisted)
+sudo nhopkg-bb-setup --enable xz unzip
+
+# Disable extra applets
+sudo nhopkg-bb-setup --disable xz
+```
+
+- Only applets that exist in `busybox --list` and are **not** in the nhopkg-provisioned list can be managed as extras.
+- Blacklisted applets are rejected. This includes `tar` (known extraction bug with absolute hard links) and tools intentionally delegated to the system (`find`, `file`, `gpg`, `curl`, `git`, `make`, `plocate`/`locate`/`mlocate`/`slocate`), because a more limited BusyBox variant must not shadow them in nhopkg's private PATH.
+- Extra applets are persisted in `/var/lib/nhopkg/extra-applets` (one name per line). This is user/system state, kept outside `/usr/lib/nhopkg/bin/` so it survives package reinstalls/upgrades; `--regenerate` and the post-update trigger recreate those symlinks and do not treat them as strays.
+
 ### Why?
 
 On a rolling release system, updating musl/glibc overwrites dynamic `.so` files, breaking every dynamically-linked tool — including the package manager itself. With static binaries, nhopkg keeps working even when the C library is replaced.
@@ -198,7 +214,7 @@ This installs:
 | `/usr/bin/nhopkg-repos` | Repository management tool |
 | `/usr/bin/nhopkg-overlay` | Isolated build environment (overlayfs) |
 | `/usr/lib/nhopkg/libnhopkg` | Shared library with common functions |
-| `/usr/lib/nhopkg/nhopkg-bb-setup` | BusyBox symlink manager + verifier (post-install, `--check`/`--regenerate`) |
+| `/usr/lib/nhopkg/nhopkg-bb-setup` | BusyBox symlink manager + verifier (`--check`/`--regenerate`/`--enable`/`--disable`) |
 | `/usr/lib/nhopkg/bin/busybox` | Static BusyBox binary (prebuilt or compiled) |
 | `/usr/lib/nhopkg/bin/zstd` | Static zstd binary (prebuilt or compiled) |
 | `/etc/nhopkg/nhopkg.conf` | Configuration file |

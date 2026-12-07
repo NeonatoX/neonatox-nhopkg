@@ -8,6 +8,8 @@
 #   nhopkg-bb-setup                 regenerar (default; paso post-install de Meson)
 #   nhopkg-bb-setup --regenerate    regeneración forzada + verificación
 #   nhopkg-bb-setup --check         solo verificar; exit 1 si algo está roto
+#   nhopkg-bb-setup --enable <applet...>   habilitar applet(s) extra (persisten)
+#   nhopkg-bb-setup --disable <applet...>  deshabilitar applet(s) extra
 set -u
 
 # Respect DESTDIR (lo define Meson al instalar en un staging dir).
@@ -15,12 +17,48 @@ set -u
 NHOPKG_BB_DIR="${NHOPKG_BB_DIR:-${DESTDIR:-}@prefix@/lib/nhopkg/bin}"
 BUSYBOX_BIN="${NHOPKG_BB_DIR}/busybox"
 
+# Estado de applets extra gestionados por el usuario (un nombre por línea).
+# Se guarda en @localstatedir@/lib/nhopkg/ (estado persistente del sistema,
+# no datos del paquete) para que sobreviva a reinstalaciones/upgrades que
+# puedan limpiar o reemplazar el directorio de binarios del paquete.
+EXTRA_STATE_FILE="${NHOPKG_BB_EXTRA_STATE:-${DESTDIR:-}@localstatedir@/lib/nhopkg/extra-applets}"
+
 MODE="regenerate"
+EXTRA_NAMES=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --check)      MODE="check"; shift ;;
         --regenerate) MODE="regenerate"; shift ;;
-        *) echo "Usage: nhopkg-bb-setup [--check | --regenerate]" >&2
+        --enable)
+            [[ "$MODE" == "regenerate" || "$MODE" == "enable" ]] || { echo "ERROR: cannot combine --enable with --$MODE" >&2; exit 2; }
+            MODE="enable"; shift
+            while [[ $# -gt 0 && "$1" != --* ]]; do
+                EXTRA_NAMES+=("$1"); shift
+            done
+            ;;
+        --disable)
+            [[ "$MODE" == "regenerate" || "$MODE" == "disable" ]] || { echo "ERROR: cannot combine --disable with --$MODE" >&2; exit 2; }
+            MODE="disable"; shift
+            while [[ $# -gt 0 && "$1" != --* ]]; do
+                EXTRA_NAMES+=("$1"); shift
+            done
+            ;;
+        -h|--help)
+            cat <<'USAGE'
+Usage: nhopkg-bb-setup [--check | --regenerate | --enable <applet...> | --disable <applet...>]
+
+  --check                 Verify applets; exit 1 if something is broken
+  --regenerate            Regenerate official + extra applets and remove strays
+  --enable <applet...>    Enable extra BusyBox applet(s) and persist them
+  --disable <applet...>   Disable extra BusyBox applet(s) and remove persistence
+
+Notes:
+  - Applets provisioned by nhopkg (RAW_APPLETS) are not manageable at runtime.
+  - Blacklisted applets (e.g. tar, system-delegated tools) cannot be enabled.
+USAGE
+            exit 0
+            ;;
+        *) echo "Usage: nhopkg-bb-setup [--check | --regenerate | --enable <applet...> | --disable <applet...>]" >&2
            exit 2 ;;
     esac
 done
@@ -49,6 +87,22 @@ for _a in "${RAW_APPLETS[@]}"; do
     NHOPKG_BB_APPLETS+=("$_a")
 done
 
+# Applets que no se pueden gestionar como extras.
+# - tar: bug conocido (BusyBox tar rechaza hard links con destino absoluto y
+#   aborta la extracción de paquetes binarios cuando sombrea a GNU tar).
+# - find/file/gpg/curl/git/make/plocate/locate/mlocate/slocate: herramientas
+#   delegadas intencionalmente al sistema (README: "used from the system").
+#   Habilitarlas haría que una variante BusyBox (más limitada) sombreara al
+#   binario del sistema en el PATH privado de libnhopkg.
+BLACKLISTED_APPLETS=(
+    tar
+    find file gpg curl git make plocate locate mlocate slocate
+)
+declare -A _blacklisted=()
+for _a in "${BLACKLISTED_APPLETS[@]}"; do
+    _blacklisted[$_a]=1
+done
+
 fail() { echo "ERROR: $*" >&2; exit 1; }
 
 [[ -e "$BUSYBOX_BIN" ]] || fail "BusyBox not found at $BUSYBOX_BIN"
@@ -74,13 +128,75 @@ applet_ok() {
     return 0
 }
 
-mkdir -p "$NHOPKG_BB_DIR"
+declare -A _extra=()
+EXTRA_APPLETS=()
+
+load_extra_state() {
+    _extra=()
+    EXTRA_APPLETS=()
+    [[ -f "$EXTRA_STATE_FILE" ]] || return 0
+    local _a
+    while IFS= read -r _a || [[ -n "$_a" ]]; do
+        [[ -z "$_a" ]] && continue
+        [[ "$_a" == */* ]] && continue
+        [[ -n "${_extra[$_a]:-}" ]] && continue
+        _extra[$_a]=1
+        EXTRA_APPLETS+=("$_a")
+    done < "$EXTRA_STATE_FILE"
+}
+
+save_extra_state() {
+    local _dir
+    _dir="$(dirname "$EXTRA_STATE_FILE")"
+    mkdir -p -- "$_dir" || fail "cannot create state directory: $_dir"
+    if [[ ${#EXTRA_APPLETS[@]} -eq 0 ]]; then
+        rm -f -- "$EXTRA_STATE_FILE"
+        return 0
+    fi
+    local _tmp
+    _tmp="${EXTRA_STATE_FILE}.tmp.$$"
+    printf '%s\n' "${EXTRA_APPLETS[@]}" | LC_ALL=C sort -u > "$_tmp" || { rm -f -- "$_tmp"; fail "cannot write state file: $EXTRA_STATE_FILE"; }
+    mv -f -- "$_tmp" "$EXTRA_STATE_FILE" || { rm -f -- "$_tmp"; fail "cannot install state file: $EXTRA_STATE_FILE"; }
+}
+
+require_root() {
+    if [[ "$(id -u)" -ne 0 ]]; then
+        fail "this operation requires root (try running as root)"
+    fi
+}
+
+require_bb_dir() {
+    [[ -d "$NHOPKG_BB_DIR" ]] || fail "BusyBox private PATH directory not found: $NHOPKG_BB_DIR"
+}
+
+validate_extra_name() {
+    local _a="$1" _mode="${2:-}"
+    [[ -n "$_a" ]] || fail "applet name cannot be empty"
+    [[ "$_a" != */* && "$_a" != *$'\n'* && "$_a" != "." && "$_a" != ".." ]] \
+        || fail "invalid applet name: $_a"
+    if [[ -n "${_seen[$_a]:-}" ]]; then
+        fail "applet '$_a' is provisioned by nhopkg and cannot be managed at runtime (edit RAW_APPLETS in source to change it)"
+    fi
+    if [[ -n "${_blacklisted[$_a]:-}" ]]; then
+        fail "applet '$_a' is blacklisted and cannot be managed by nhopkg-bb-setup"
+    fi
+    if ! is_applet "$_a"; then
+        # Allow disabling a persisted extra that busybox no longer provides.
+        if [[ "$_mode" == "disable" && -n "${_extra[$_a]:-}" ]]; then
+            return 0
+        fi
+        fail "applet '$_a' is not provided by busybox ($BUSYBOX_BIN --list)"
+    fi
+}
+
+load_extra_state
 
 # find_strays: symlinks a busybox en el PATH privado que ya no están en la
 # lista de applets (p.ej. 'tar', que se retiró porque su comportamiento con
 # hardlinks absolutos rompía la extracción de paquetes binarios). Como el
 # PATH privado se antepone al del host, un symlink colgado se cuela de nuevo
 # en cada llamada a tar: hay que borrarlo, no ignorarlo.
+# Los extras persistidos en _extra se conservan.
 find_strays()
 {
     local f name
@@ -89,9 +205,66 @@ find_strays()
         [[ "$(readlink "$f")" == "busybox" ]] || continue
         name="$(basename "$f")"
         [[ -n "${_seen[$name]:-}" ]] && continue
+        [[ -n "${_extra[$name]:-}" ]] && continue
         echo "$name"
     done
 }
+
+if [[ "$MODE" == "enable" || "$MODE" == "disable" ]]; then
+    require_root
+    require_bb_dir
+    [[ ${#EXTRA_NAMES[@]} -gt 0 ]] || fail "no applet name given (use --$MODE <applet...>)"
+
+    for _a in "${EXTRA_NAMES[@]}"; do
+        validate_extra_name "$_a" "$MODE"
+    done
+
+    if [[ "$MODE" == "enable" ]]; then
+        _enabled=0
+        for _a in "${EXTRA_NAMES[@]}"; do
+            path="${NHOPKG_BB_DIR}/${_a}"
+            if [[ -L "$path" || -e "$path" ]]; then
+                rm -rf -- "$path"
+            fi
+            ln -sf busybox "$path"
+            applet_ok "$_a" || fail "applet $_a not valid after creation"
+            if [[ -z "${_extra[$_a]:-}" ]]; then
+                EXTRA_APPLETS+=("$_a")
+                _extra[$_a]=1
+            fi
+            ((_enabled++))
+            echo "ENABLED: $_a"
+        done
+        save_extra_state
+        echo "Enabled $_enabled extra applet(s) in $NHOPKG_BB_DIR"
+        exit 0
+    fi
+
+    # disable
+    _disabled=0
+    for _a in "${EXTRA_NAMES[@]}"; do
+        path="${NHOPKG_BB_DIR}/${_a}"
+        if [[ -L "$path" || -e "$path" ]]; then
+            rm -rf -- "$path"
+        fi
+        if [[ -n "${_extra[$_a]:-}" ]]; then
+            unset "_extra[$_a]"
+        fi
+        ((_disabled++))
+        echo "DISABLED: $_a"
+    done
+    # Rebuild EXTRA_APPLETS without disabled names
+    _new_extras=()
+    for _a in "${EXTRA_APPLETS[@]}"; do
+        [[ -n "${_extra[$_a]:-}" ]] && _new_extras+=("$_a")
+    done
+    EXTRA_APPLETS=("${_new_extras[@]}")
+    save_extra_state
+    echo "Disabled $_disabled extra applet(s) in $NHOPKG_BB_DIR"
+    exit 0
+fi
+
+mkdir -p "$NHOPKG_BB_DIR"
 
 if [[ "$MODE" == "check" ]]; then
     _broken=0
@@ -103,13 +276,28 @@ if [[ "$MODE" == "check" ]]; then
             ((_broken++))
         fi
     done
+    # Extras: missing/broken extras are informational, not counted as BROKEN.
+    for _a in "${EXTRA_APPLETS[@]}"; do
+        if is_applet "$_a"; then
+            if ! applet_ok "$_a"; then
+                echo "EXTRA-MISSING: $_a (persisted extra applet missing/broken)"
+            fi
+        else
+            echo "EXTRA-UNAVAILABLE: $_a (persisted extra applet not provided by busybox)"
+        fi
+    done
     while read -r _stray; do
         [[ -n "$_stray" ]] || continue
         echo "STRAY: $_stray (not in the applet list)"
         ((_broken++))
     done < <(find_strays)
     if [[ $_broken -eq 0 ]]; then
-        echo "OK: ${#NHOPKG_BB_APPLETS[@]} applets valid in $NHOPKG_BB_DIR"
+        _extra_count=${#EXTRA_APPLETS[@]}
+        if [[ $_extra_count -gt 0 ]]; then
+            echo "OK: ${#NHOPKG_BB_APPLETS[@]} applets valid (+${_extra_count} extra) in $NHOPKG_BB_DIR"
+        else
+            echo "OK: ${#NHOPKG_BB_APPLETS[@]} applets valid in $NHOPKG_BB_DIR"
+        fi
         exit 0
     fi
     echo "$_broken applet(s) invalid in $NHOPKG_BB_DIR" >&2
@@ -117,7 +305,7 @@ if [[ "$MODE" == "check" ]]; then
 fi
 
 # --- regenerate ---
-_created=0 _replaced=0 _swept=0
+_created=0 _replaced=0 _swept=0 _extras_ok=0
 for _a in "${NHOPKG_BB_APPLETS[@]}"; do
     # nombres fijos de la lista: defensa contra rutas no deseadas
     [[ "$_a" == */* ]] && continue
@@ -136,12 +324,38 @@ for _a in "${NHOPKG_BB_APPLETS[@]}"; do
     fi
 done
 
+# Extras persistidos: regenerar/verificar igual que los oficiales.
+for _a in "${EXTRA_APPLETS[@]}"; do
+    [[ "$_a" == */* ]] && continue
+    # Defensa ante estado manipulado manualmente.
+    [[ -n "${_seen[$_a]:-}" ]] && continue
+    [[ -n "${_blacklisted[$_a]:-}" ]] && continue
+    path="${NHOPKG_BB_DIR}/${_a}"
+    if applet_ok "$_a"; then
+        ((_extras_ok++))
+        continue
+    fi
+    if [[ -L "$path" || -e "$path" ]]; then
+        rm -rf -- "$path"
+        ((_replaced++))
+    fi
+    if is_applet "$_a"; then
+        ln -sf busybox "$path"
+        applet_ok "$_a" || fail "extra applet $_a not valid after creation"
+        ((_created++))
+        ((_extras_ok++))
+    else
+        echo "WARNING: extra applet '$_a' not provided by busybox; skipped" >&2
+    fi
+done
+
 # Retirados de la lista: fuera, antes de que el PATH privado los use.
+# Los extras persistidos (_extra) no se consideran strays.
 while read -r _stray; do
     [[ -n "$_stray" ]] || continue
     rm -f -- "${NHOPKG_BB_DIR}/${_stray}"
     ((_swept++))
 done < <(find_strays)
 
-echo "Regenerated: ${_created} created, ${_replaced} replaced, ${_swept} retired (${#NHOPKG_BB_APPLETS[@]} applets total)"
+echo "Regenerated: ${_created} created, ${_replaced} replaced, ${_swept} retired (${#NHOPKG_BB_APPLETS[@]} official + ${_extras_ok} extra applets)"
 
