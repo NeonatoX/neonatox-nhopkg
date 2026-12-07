@@ -414,12 +414,14 @@ nhopkg_help()
 	echog " -w, --show\tShows package files."
 	echog " -x, --update-shooters\tUpdates all system data and schemas."
 	echog " -y, --upgrade\tUpdates all installed packages."
+	echog " --owner <path>\tShows which installed package owns a file."
 	echog " --license-all\tShows complete Nhopkg license."
 	echog " --license\tShows Nhopkg license."
 	echog " --version\tShows Nhopkg version."
 	echog " -h, --help\tShows this help page."
 	echo
 	echog "Options:"
+	echog " --force\tOverwrite file conflicts during installation."
 	echog " --force-check-arch\tForce check architecture."
 	echog " --force-check-deps\tForce check dependencies."
 	echog " --force-check-sums\tForce check Sums."
@@ -892,6 +894,13 @@ bin_install()
 {
 	echogn " --- Installing"
 	echo " ${pkgname}-${pkgversion}-${pkgrevision}"
+
+	# File conflict check (before extraction)
+	if ! check_file_conflicts; then
+		echog " *** Installation aborted due to file conflicts." >&2
+		cleanup_tmp_dir
+		exit 1
+	fi
 
 	if [ -f "${NHOPKG_TMPDIR}/data.tar.zst" ] || [ -f "${NHOPKG_TMPDIR}/data.tar.xz" ] || [ -f "${NHOPKG_TMPDIR}/data.tar.bz2" ]; then
 		# Checks if --root or --root= option are selected.
@@ -2534,7 +2543,7 @@ SPLIT_SKIP_PARTS=""
 SPLIT_LIB32_ONLY="no"
 NHOPKG_CHECK_ARCH="no"
 SHORTOPTIONS="RiSdXrBbklno:wxst:UehuvCyp"
-LONGOPTIONS="recursive,root:,no-check-deps,no-check-arch,no-check-sha256,force-check-deps,force-check-arch,force-check-sha256,install,super-install,dios,remove,backup,purge,build,check,list,info,output:,show,update-shooters,search,list-repo,update,clean,help,license,license-all,version,update-db,verbose,super-build,sign-package,no-sign-package,verify-package-signature,no-verify-package-signature,upgrade,strip-binaries,preserve-files,base,split:,no-split:,lib32,packaging,arch:,check-arch"
+LONGOPTIONS="recursive,root:,no-check-deps,no-check-arch,no-check-sha256,force,force-check-deps,force-check-arch,force-check-sha256,install,super-install,dios,remove,backup,purge,build,check,list,info,output:,show,update-shooters,search,list-repo,update,clean,help,license,license-all,version,update-db,verbose,super-build,sign-package,no-sign-package,verify-package-signature,no-verify-package-signature,upgrade,strip-binaries,preserve-files,base,split:,no-split:,lib32,packaging,arch:,check-arch,owner:"
 NHPARAMS=$(getopt -o ${SHORTOPTIONS} -l ${LONGOPTIONS} -n ${NHNAME} -- "$@")
 if [[ "${?}" != "0" ]]; then
 	nhopkg_usage
@@ -2582,6 +2591,11 @@ while [[ "${1}" != "--" ]]; do
 			if [[ "${NHOPKG_CHECKSUMS}" = "yes" ]]; then
 				NHOPKG_CHECKSUMS="no"
 			fi
+		;;
+		--force)
+			shift
+			# Force file conflict overwrite during installation.
+			NHOPKG_FORCE="yes"
 		;;
 		--force-check-deps)
 			shift
@@ -2740,6 +2754,15 @@ while [[ "${1}" != "--" ]]; do
 				echog " * You have selected more than one valid option." >&2
 				exit 1
 			fi
+		;;
+		--owner)
+			shift
+			if [[ -z "${1}" || "${1}" == --* ]]; then
+				echog " * --owner requires a file path argument." >&2
+				exit 1
+			fi
+			NHOPKG_OWNER_QUERY="${1}"
+			shift
 		;;
 		-x|--update-shooters)
 			shift
@@ -2980,6 +3003,12 @@ if [[ "${USE_INSTALL_ROOT}" = "yes" ]]; then
 else
 	ROOT_PKG_STATE_DIR="${NHOPKG_LOCALSTATEDIR}"
 	ROOT_REPO_BASE="${NHOPKG_LOCALSTATEDIR}/repo"
+fi
+
+# Owner query (--owner)
+if [[ -n "${NHOPKG_OWNER_QUERY:-}" ]]; then
+	nhopkg_owner_query "${NHOPKG_OWNER_QUERY}"
+	exit $?
 fi
 
 #==============================================================================

@@ -898,6 +898,262 @@ check_package_conflicts() {
 }
 
 #==============================================================================
+# Section: File Conflict Detection
+#==============================================================================
+
+#----------------------------------------------------------
+# _fileconflict_norm_path() - Normalizes a path to canonical absolute form
+#----------------------------------------------------------
+_fileconflict_norm_path() {
+	local p="$1"
+	# Strip leading ./ and ensure a single leading /
+	p="${p#./}"
+	p="${p#/}"
+	echo "/${p}"
+}
+
+#----------------------------------------------------------
+# check_file_conflicts() - Detect file collisions before extraction
+#----------------------------------------------------------
+check_file_conflicts() {
+	local data_tar="" p f owner owner_name new_id
+	local tmp_index tmp_new tmp_hits tmp_conflicts
+	local replaces_list=() backup_list=()
+	local state_dir="${ROOT_PKG_STATE_DIR:-${NHOPKG_LOCALSTATEDIR}}"
+	local files_dir="${state_dir}/files"
+	local force="${NHOPKG_FORCE:-no}"
+	local new_display
+
+	new_display="${PKG_DISPLAY_NAME:-${pkgname}}-${pkgversion}-${pkgrevision}"
+	new_id="${new_display}"
+
+	# Find data tarball
+	for f in "${NHOPKG_TMPDIR}"/data.tar.*; do
+		[[ -f "$f" ]] && { data_tar="$f"; break; }
+	done
+	[[ -z "$data_tar" ]] && return 0
+
+	# No installed file lists: skip silently (fresh root / no state)
+	if ! compgen -G "${files_dir}/*.zst" > /dev/null 2>&1; then
+		return 0
+	fi
+
+	tmp_index="${NHOPKG_TMPDIR}/.fileconflict.$$.index"
+	tmp_new="${NHOPKG_TMPDIR}/.fileconflict.$$.new"
+	tmp_hits="${NHOPKG_TMPDIR}/.fileconflict.$$.hits"
+	tmp_conflicts="${NHOPKG_TMPDIR}/.fileconflict.$$.conflicts"
+	: > "$tmp_index"
+	: > "$tmp_new"
+	: > "$tmp_hits"
+	: > "$tmp_conflicts"
+
+	# 1. New package paths (exact, normalized), excluding directories
+	tar tf "$data_tar" 2>/dev/null 		| grep -v '/$' 		| while IFS= read -r p; do
+			[[ -z "$p" ]] && continue
+			_fileconflict_norm_path "$p"
+		done | sort -u > "$tmp_new"
+
+	# 2. One single index: <path>\t<owner>
+	for f in "${files_dir}"/*.zst; do
+		[[ -f "$f" ]] || continue
+		owner=$(basename "$f" .zst)
+		zstd -dc "$f" 2>/dev/null 			| grep -v '^#' 			| while IFS= read -r p; do
+				[[ -z "$p" ]] && continue
+				printf '%s\t%s\n' "$(_fileconflict_norm_path "$p")" "$owner"
+			done
+	done | sort > "$tmp_index"
+
+	# Nothing to compare
+	if [[ ! -s "$tmp_new" || ! -s "$tmp_index" ]]; then
+		rm -f "$tmp_index" "$tmp_new" "$tmp_hits" "$tmp_conflicts"
+		return 0
+	fi
+
+	# 3. Exact match on first column
+	# Build lookup of new paths
+	awk -F'\t' 'NR==FNR{seen[$1]=1; next} ($1 in seen){print $1 "\t" $2}' "$tmp_new" "$tmp_index" > "$tmp_hits"
+
+	if [[ ! -s "$tmp_hits" ]]; then
+		rm -f "$tmp_index" "$tmp_new" "$tmp_hits" "$tmp_conflicts"
+		echog " :: Checking file conflicts... ok"
+		return 0
+	fi
+
+	# 4. Load Replaces / Backup / NOUPGRADE exclusions
+	if [[ -f "${NHOPKG_TMPDIR}/nhoid" ]]; then
+		local _fc_tmp
+		_fc_tmp=$(mktemp) || { echog " *** Failed to create temp file." >&2; rm -f "$tmp_index" "$tmp_new" "$tmp_hits" "$tmp_conflicts"; return 1; }
+		grep "^# Replaces:" "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null > "$_fc_tmp"
+		while IFS= read -r line; do
+			local value
+			value=$(echo "$line" | awk -F'\t' '{print $2}')
+			if [[ -n "$value" ]]; then
+				local items=()
+				read -ra items <<< "$value"
+				replaces_list+=("${items[@]}")
+			fi
+		done < "$_fc_tmp"
+		grep -E "^# ?Backup:" "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null | awk -F'\t' '{print $2}' > "$_fc_tmp"
+		while IFS= read -r line; do
+			[[ -n "$line" ]] && backup_list+=("$(_fileconflict_norm_path "$line")")
+		done < "$_fc_tmp"
+		rm -f "$_fc_tmp"
+	fi
+
+	# 5. Filter hits
+	local -A _takeover_count=()
+	local -A _conflict_count=()
+	local -A _conflict_seen=()
+	local total_conflicts=0
+	local total_takeovers=0
+
+	while IFS=$'\t' read -r cpath owner; do
+		[[ -z "$cpath" || -z "$owner" ]] && continue
+
+		# Exclude same exact package (reinstall)
+		if [[ "$owner" == "$new_id" ]]; then
+			continue
+		fi
+
+		# Exclude same package name (upgrade/reinstall, different version)
+		owner_name=""
+		if [[ -f "${state_dir}/packages/${owner}" ]]; then
+			owner_name=$(grep "^# Name:" "${state_dir}/packages/${owner}" 2>/dev/null | awk -F'\t' '{print $2}')
+		fi
+		if [[ -n "$owner_name" && ( "$owner_name" == "${pkgname}" || "$owner_name" == "${PKG_DISPLAY_NAME:-$pkgname}" ) ]]; then
+			continue
+		fi
+
+		# Exclude Backup / NOUPGRADE paths
+		local skip_path="no"
+		local b
+		for b in "${backup_list[@]}"; do
+			if [[ "$cpath" == "$b" ]]; then
+				skip_path="yes"
+				break
+			fi
+		done
+		if [[ "$skip_path" == "no" && -n "${NOUPGRADE_FILES:-}" ]]; then
+			local -a _nu_arr=()
+			IFS=' ' read -r -a _nu_arr <<< "${NOUPGRADE_FILES:-}"
+			for b in "${_nu_arr[@]}"; do
+				[[ -z "$b" ]] && continue
+				if [[ "$cpath" == "$(_fileconflict_norm_path "$b")" || "$cpath" == *"/${b}" || "$cpath" == */"$b" ]]; then
+					skip_path="yes"
+					break
+				fi
+			done
+		fi
+		[[ "$skip_path" == "yes" ]] && continue
+
+		# Replaces: owner package name is declared replaced -> takeover
+		local replaced="no"
+		local r
+		for r in "${replaces_list[@]}"; do
+			if [[ -n "$owner_name" && "$owner_name" == "$r" ]]; then
+				replaced="yes"
+				break
+			fi
+			# also allow matching by full owner id
+			if [[ "$owner" == "$r" ]]; then
+				replaced="yes"
+				break
+			fi
+		done
+		if [[ "$replaced" == "yes" ]]; then
+			_takeover_count["$owner"]=$(( ${_takeover_count["$owner"]:-0} + 1 ))
+			total_takeovers=$((total_takeovers + 1))
+			continue
+		fi
+
+		# Real conflict
+		local key="${owner}	${cpath}"
+		if [[ -z "${_conflict_seen[$key]:-}" ]]; then
+			_conflict_seen["$key"]=1
+			_conflict_count["$owner"]=$(( ${_conflict_count["$owner"]:-0} + 1 ))
+			printf '%s\t%s\n' "$owner" "$cpath" >> "$tmp_conflicts"
+			total_conflicts=$((total_conflicts + 1))
+		fi
+	done < "$tmp_hits"
+
+	# 6. Report takeovers (informational)
+	if [[ $total_takeovers -gt 0 ]]; then
+		local o
+		for o in "${!_takeover_count[@]}"; do
+			echog " --- ${new_display} will take over ${_takeover_count[$o]} files from '${o}'"
+		done
+	fi
+
+	# 7. Real conflicts
+	if [[ $total_conflicts -gt 0 ]]; then
+		local o shown
+		for o in "${!_conflict_count[@]}"; do
+			if [[ "$force" == "yes" ]]; then
+				echog " :: (forced) File conflict: ${new_display} vs ${o}" >&2
+			else
+				echog " *** File conflict: ${new_display} vs ${o}" >&2
+			fi
+			shown=0
+			while IFS=$'\t' read -r _owner _path; do
+				[[ "$_owner" == "$o" ]] || continue
+				shown=$((shown + 1))
+				if [[ $shown -le 10 ]]; then
+					echog "     ${_path}" >&2
+				fi
+			done < "$tmp_conflicts"
+			if [[ $shown -gt 10 ]]; then
+				echog "     ... and $((shown - 10)) more" >&2
+			fi
+			if [[ "$force" == "yes" ]]; then
+				echog " :: (forced) ${_conflict_count[$o]} files already owned by '${o}'." >&2
+			else
+				echog " *** ${_conflict_count[$o]} files already owned by '${o}'." >&2
+				echog "     Use --force to overwrite, or remove '${o}' first." >&2
+			fi
+		done
+		rm -f "$tmp_index" "$tmp_new" "$tmp_hits" "$tmp_conflicts"
+		if [[ "$force" == "yes" ]]; then
+			return 0
+		fi
+		return 1
+	fi
+
+	rm -f "$tmp_index" "$tmp_new" "$tmp_hits" "$tmp_conflicts"
+	echog " :: Checking file conflicts... ok"
+	return 0
+}
+
+#----------------------------------------------------------
+# nhopkg_owner_query() - Show which installed package owns a path
+#----------------------------------------------------------
+nhopkg_owner_query() {
+	local query="$1"
+	local state_dir="${ROOT_PKG_STATE_DIR:-${NHOPKG_LOCALSTATEDIR}}"
+	local files_dir="${state_dir}/files"
+	local norm_query
+	local f owner
+
+	norm_query=$(_fileconflict_norm_path "$query")
+
+	if ! compgen -G "${files_dir}/*.zst" > /dev/null 2>&1; then
+		echo "${query} is not owned by any package"
+		return 1
+	fi
+
+	for f in "${files_dir}"/*.zst; do
+		[[ -f "$f" ]] || continue
+		owner=$(basename "$f" .zst)
+		if zstd -dc "$f" 2>/dev/null | grep -v '^#' | sed 's#^\./##; s#^/*#/#' | grep -Fxq "$norm_query"; then
+			echo "${query} is owned by ${owner}"
+			return 0
+		fi
+	done
+
+	echo "${query} is not owned by any package"
+	return 1
+}
+
+#==============================================================================
 # Section: Virtual Package Resolution
 #==============================================================================
 

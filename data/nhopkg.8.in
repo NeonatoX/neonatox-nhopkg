@@ -48,6 +48,9 @@ and local \fI.nho\fR files).
 .B \-w, \-\-show \fI<package>\fR
 List every file owned by an installed package.
 .TP
+.B \-\-owner \fI<path>\fR
+Show which installed package owns a file path.
+.TP
 .B \-s, \-\-search \fI<pattern>\fR
 Search for packages in local repository metadata.
 .TP
@@ -101,6 +104,10 @@ Skip dependency resolution.
 .TP
 .B \-\-force-check-deps
 Force dependency resolution even if disabled in configuration.
+.TP
+.B \-\-force
+Overwrite file conflicts when installing a package. Conflicting files are
+reported as warnings and the installation continues.
 .TP
 .B \-\-no-check-arch
 Skip architecture validation.
