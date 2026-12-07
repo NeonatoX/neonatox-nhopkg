@@ -33,6 +33,7 @@ POT_FILE="${POT_DIR}/nhopkg.pot"
 SOURCES=(
     "${PROJECT_DIR}/src/libnhopkg.in"
     "${PROJECT_DIR}/src/libnhopkg_download.in"
+    "${PROJECT_DIR}/src/libnhopkg_toolchain.in"
     "${PROJECT_DIR}/src/libnhopkg_udepsys.in"
     "${PROJECT_DIR}/src/libnhopkg_sources.in"
     "${PROJECT_DIR}/src/nhoget.in"
