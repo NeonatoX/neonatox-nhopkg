@@ -118,6 +118,18 @@ fi
 
 
 #==============================================================================
+# Section: Cross-compilation toolchain library (external library)
+#==============================================================================
+NHOPKG_TOOLCHAIN_LIB="${NHOPKG_TOOLCHAIN_LIB:-@prefix@/lib/nhopkg/libnhopkg_toolchain}"
+if [[ -e "${NHOPKG_TOOLCHAIN_LIB}" ]]; then
+	source "${NHOPKG_TOOLCHAIN_LIB}" 2> /dev/null
+else
+	echog " * Unable to locate cross-compilation toolchain library!"
+	exit 1
+fi
+
+
+#==============================================================================
 # Section: Download library (nhoget) (external library)
 #==============================================================================
 NHOPKG_DOWNLOAD_LIB="${NHOPKG_DOWNLOAD_LIB:-@prefix@/lib/nhopkg/libnhopkg_download}"
@@ -421,7 +433,7 @@ nhopkg_help()
 	echog " --no-split <name>\tBuild all split packages except the selected one(s) (with -b/-C)."
 	echog " --lib32\tBuild only the lib32 split package, skipping the base build (with -b/-C)."
 	echog " --packaging\tBuild .nho into a temp DESTDIR without installing anything on the live system (with -b/-C)."
-	echog " --arch <arch>\tTarget arch for # Arch: and the .nho filename (only with --packaging)."
+	echog " --arch <arch>\tTarget arch for # Arch: and the .nho filename; enables cross-compilation (only with --packaging)."
 	echog " --verify-package-signature\tVerify the GPG signature of the package before installing it."
 	echog " --no-verify-package-signature\tSkip signature verification."
 	echog " --purge\tRemove inverse dependencies of package."
@@ -943,7 +955,7 @@ bin_install_setting_up()
 # Host-side NHOPKG_* overrides (--root style paths) do not exist inside the
 # target: drop them so in-target tools fall back to their baked defaults, then
 # load the target's conf + libnhopkg (noemptyfuncs and package helpers).
-unset NHOPKG_CONF NHOPKG_LIB NHOPKG_NHOID_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_CRYPTO_LIB NHOPKG_SOURCES_LIB NHOPKG_BB_DIR NHOPKG_BB_SETUP
+unset NHOPKG_CONF NHOPKG_LIB NHOPKG_NHOID_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_TOOLCHAIN_LIB NHOPKG_CRYPTO_LIB NHOPKG_SOURCES_LIB NHOPKG_BB_DIR NHOPKG_BB_SETUP
 $(nhopkg_chroot_prelude)
 # get info like name version, etc.
 get_basic_data ${_nh_path}
@@ -1288,7 +1300,7 @@ remove_package_all()
 # Host-side NHOPKG_* overrides (--root style paths) do not exist inside the
 # target: drop them so in-target tools fall back to their baked defaults, then
 # load the target's conf + libnhopkg (noemptyfuncs and package helpers).
-unset NHOPKG_CONF NHOPKG_LIB NHOPKG_NHOID_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_CRYPTO_LIB NHOPKG_SOURCES_LIB NHOPKG_BB_DIR NHOPKG_BB_SETUP
+unset NHOPKG_CONF NHOPKG_LIB NHOPKG_NHOID_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_TOOLCHAIN_LIB NHOPKG_CRYPTO_LIB NHOPKG_SOURCES_LIB NHOPKG_BB_DIR NHOPKG_BB_SETUP
 $(nhopkg_chroot_prelude)
 source ${_nh_path}
 npostremove
@@ -1653,6 +1665,12 @@ build_package()
 	BUILD_ARCH="$(uname -m)"
 	PACKAGE_OS="$(uname -s | awk '{print tolower ($1)}')"
 	
+	# Cross-compilation: configure and export the toolchain before nbuild()
+	# runs (it executes in a subshell that inherits this environment). Native
+	# builds return immediately. Fails hard if a cross toolchain is needed but
+	# missing, unless NHOPKG_ARCH_NOBUILD=yes.
+	nhopkg_toolchain_setup
+
 	# If $part is NOT empty, the if block is skipped (compilation)
 	# If $part is empty, run the compilation normally
 	if [ -z "$part" ]; then
@@ -1978,9 +1996,9 @@ build_make_binary_package()
 				[[ "$file_output" == *"statically linked"* ]] && continue
 
 				if [[ "$file_output" == *"shared object"* ]]; then
-					strip --strip-unneeded "$_strip_path" 2>/dev/null && ((processed++))
+					"${STRIP:-strip}" --strip-unneeded "$_strip_path" 2>/dev/null && ((processed++))
 				else
-					strip --strip-debug "$_strip_path" 2>/dev/null && ((processed++))
+					"${STRIP:-strip}" --strip-debug "$_strip_path" 2>/dev/null && ((processed++))
 				fi
 			done < "${NHOPKG_TMPDIR}/.${PKG_DISPLAY_NAME}-${pkgversion}-${pkgrevision}-installed.log"
 
@@ -2754,8 +2772,8 @@ while [[ "${1}" != "--" ]]; do
 		--arch)
 			shift
 			# Target architecture: overrides uname -m for # Arch: and the .nho
-			# filename (only valid with --packaging; metadata-only, no toolchain
-			# or sysroot changes).
+			# filename and, when it differs from the host, enables real
+			# cross-compilation (only valid with --packaging).
 			NHOPKG_TARGET_ARCH="${1}"
 			NHOPKG_TARGET_ARCH_CLI="yes"
 			shift
@@ -2910,6 +2928,11 @@ if [[ "${NHOPKG_TARGET_ARCH_CLI}" = "yes" && "${NHOPKG_PACKAGING}" != "yes" ]]; 
 	echog " * The --arch option is only valid combined with --packaging (or NHOPKG_PACKAGING=yes)." >&2
 	exit 1
 fi
+# Preflight: when --arch selects a foreign architecture, locate the cross
+# toolchain now, before anything is downloaded or unpacked, so a missing
+# toolchain fails fast with the candidate list. No-op for native builds and for
+# NHOPKG_ARCH_NOBUILD=yes (metadata-only). build_package() reuses this result.
+nhopkg_toolchain_detect || exit 1
 # Get selected packages.
 shift
 CASEPACKAGES="${@}"

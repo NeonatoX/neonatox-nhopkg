@@ -1,0 +1,368 @@
+#!/bin/bash
+###############################################################################
+# libnhopkg_toolchain — Cross-compilation toolchain setup
+#==============================================================================
+#	nhopkg_toolchain v. @PACKAGE_VERSION@ @RELEASEDATE@
+#	<https://github.com/NeonatoX/neonatox-nhopkg>
+#
+#	Part of nhopkg package manager.
+#
+#	Copyright (C) 2008-2009  Jaime Gil de Sagredo Luna <jaimegildesagredo@gmail.com>
+#	Copyright (C) 2009-@RELEASEDATE@  Carlos Sánchez <cargabsj175@gmail.com>
+#
+# This program is free software: you can redistribute it and/or modify
+# it under the terms of the GNU General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# This program is distributed in the hope that it will be useful,
+# but WITHOUT ANY WARRANTY; without even the implied warranty of
+# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+# GNU General Public License for more details.
+#
+# You should have received a copy of the GNU General Public License
+# along with this program.  If not, see <http://www.gnu.org/licenses/>.
+#
+# Dependencies:
+#   - libnhopkg (echog)
+#   - nhopkg.conf (NHOPKG_TARGET_ARCH, NHOPKG_CROSS_PREFIX, NHOPKG_SYSROOT,
+#                  NHOPKG_ARCH_NOBUILD)
+#   - NHOPKG_TMPDIR (set by make_tmp_dir)
+#
+# Functions provided:
+#   nhopkg_toolchain_detect()            Locate/cache the cross toolchain (preflight)
+#   nhopkg_toolchain_setup()             Export the cross toolchain environment
+#   nhopkg_toolchain_normalize_target()  Normalize a target arch name
+###############################################################################
+
+#==============================================================================
+# State shared with the caller. The base flags and the original PATH are saved
+# once, so repeated calls (one per split package) rebuild the generated files
+# in the current NHOPKG_TMPDIR without duplicating flags or PATH entries.
+#==============================================================================
+NHOPKG_TOOLCHAIN_CROSS=""
+NHOPKG_TOOLCHAIN_SYSROOT=""
+NHOPKG_TOOLCHAIN_BASES_SAVED="no"
+# Result of nhopkg_toolchain_detect(), cached for the whole run: the early
+# preflight (right after option parsing) and the real setup in build_package()
+# share it, so the toolchain is searched and reported only once.
+NHOPKG_TOOLCHAIN_DETECTED=""
+NHOPKG_TOOLCHAIN_CC=""
+NHOPKG_TOOLCHAIN_CXX=""
+NHOPKG_TOOLCHAIN_AR=""
+NHOPKG_TOOLCHAIN_RANLIB=""
+NHOPKG_TOOLCHAIN_STRIP=""
+NHOPKG_TOOLCHAIN_CHOST=""
+NHOPKG_TOOLCHAIN_BUILD=""
+
+# ---------------------------------------------------------
+# nhopkg_toolchain_normalize_target()
+# Description: Maps a target architecture (as passed to --arch) to the
+#    normalized name used by the CMake/Meson cross files and the ELF check.
+# Parameters: $1  Target architecture
+# Returns: normalized name on stdout, empty if unknown
+# ---------------------------------------------------------
+nhopkg_toolchain_normalize_target()
+{
+	case "$1" in
+		aarch64)		echo "aarch64" ;;
+		x86_64|x86_64-musl)	echo "x86_64" ;;
+		arm|armhf|armv7l)	echo "arm" ;;
+		riscv|riscv64)		echo "riscv64" ;;
+		*)			echo "" ;;
+	esac
+}
+
+# ---------------------------------------------------------
+# nhopkg_toolchain_detect()
+# Description: Decides whether the requested --arch needs a cross toolchain and
+#    locates it, caching the result in the NHOPKG_TOOLCHAIN_* globals. It never
+#    touches NHOPKG_TMPDIR, so it runs right after option parsing to fail fast
+#    (before anything is downloaded) wherever possible. Idempotent: later calls
+#    reuse the result instead of searching again or repeating the warning.
+# Parameters: none
+# Returns: 0 when there is nothing to do, a toolchain was found, or
+#    NHOPKG_ARCH_NOBUILD=yes; 1 when a cross toolchain is required and missing
+# ---------------------------------------------------------
+nhopkg_toolchain_detect()
+{
+	# Detection is deterministic for the whole run: reuse the first result.
+	if [[ "${NHOPKG_TOOLCHAIN_DETECTED}" = "yes" ]]; then
+		[[ "${NHOPKG_TOOLCHAIN_CROSS}" = "yes" ]]
+		return $?
+	fi
+	NHOPKG_TOOLCHAIN_DETECTED="yes"
+
+	local target="${NHOPKG_TARGET_ARCH:-}"
+	local host_arch=""
+	local cc="" cxx="" ar="" ranlib="" strip_bin=""
+	local prefix="" chost="" build="" sysroot=""
+	local candidate=""
+	local -a candidates=()
+
+	# Cross only applies to packaging builds: outside packaging the package is
+	# installed on the live host, so NHOPKG_TARGET_ARCH is ignored (as stated in
+	# nhopkg.conf).
+	if [[ "${NHOPKG_PACKAGING:-no}" != "yes" ]]; then
+		return 0
+	fi
+
+	host_arch=$(uname -m 2>/dev/null)
+	# Native build: nothing to do.
+	if [[ -z "${target}" || "${target}" = "${host_arch}" ]]; then
+		return 0
+	fi
+
+	# --- Locate the cross compiler ---
+	if [[ -n "${NHOPKG_CROSS_PREFIX:-}" ]]; then
+		# Explicit prefix: use it verbatim, do not fall back to the table.
+		if command -v "${NHOPKG_CROSS_PREFIX}gcc" > /dev/null 2>&1; then
+			cc=$(command -v "${NHOPKG_CROSS_PREFIX}gcc")
+		fi
+	else
+		# Well-known cross compiler names (Debian/Ubuntu/Arch, musl, Buildroot).
+		case "${target}" in
+			aarch64)
+				candidates=(aarch64-linux-gnu-gcc aarch64-linux-musl-gcc aarch64-unknown-linux-gnu-gcc aarch64-buildroot-linux-gnu-gcc aarch64-buildroot-linux-musl-gcc)
+				;;
+			x86_64-musl)
+				candidates=(x86_64-linux-musl-gcc musl-gcc)
+				;;
+			riscv|riscv64)
+				candidates=(riscv64-linux-gnu-gcc riscv64-unknown-linux-gnu-gcc riscv64-buildroot-linux-gnu-gcc)
+				;;
+			arm|armhf|armv7l)
+				candidates=(arm-linux-gnueabihf-gcc armv7l-linux-gnueabihf-gcc arm-buildroot-linux-gnueabihf-gcc)
+				;;
+		esac
+		if (( ${#candidates[@]} > 0 )); then
+			for candidate in "${candidates[@]}"; do
+				if command -v "${candidate}" > /dev/null 2>&1; then
+					cc=$(command -v "${candidate}")
+					break
+				fi
+			done
+		fi
+	fi
+
+	# --- No toolchain: fail hard, or continue in metadata-only mode ---
+	if [[ -z "${cc}" ]]; then
+		if [[ "${NHOPKG_ARCH_NOBUILD:-}" = "yes" ]]; then
+			echog " * Warning: no cross toolchain found for '${target}'." >&2
+			echog " * NHOPKG_ARCH_NOBUILD=yes: continuing in metadata-only mode (nothing will be compiled)." >&2
+			return 0
+		fi
+		echog " * No cross toolchain found for target '${target}' (host ${host_arch})." >&2
+		if [[ -n "${NHOPKG_CROSS_PREFIX:-}" ]]; then
+			echog " * Tried ${NHOPKG_CROSS_PREFIX}gcc." >&2
+		elif (( ${#candidates[@]} > 0 )); then
+			echog " * Tried: ${candidates[*]}" >&2
+		else
+			echog " * No known cross toolchain name for '${target}'." >&2
+		fi
+		echog " * Install the cross toolchain for '${target}' or set NHOPKG_CROSS_PREFIX" >&2
+		echog "   (for example NHOPKG_CROSS_PREFIX=aarch64-linux-gnu-)." >&2
+		return 1
+	fi
+
+	# --- Derive the sibling tools from the compiler name ---
+	prefix="${cc%gcc}"
+	[[ "${prefix}" = "${cc}" ]] && prefix="${cc}-"
+	if command -v "${prefix}g++" > /dev/null 2>&1; then
+		cxx=$(command -v "${prefix}g++")
+	fi
+	if command -v "${prefix}ar" > /dev/null 2>&1; then
+		ar=$(command -v "${prefix}ar")
+	fi
+	if command -v "${prefix}ranlib" > /dev/null 2>&1; then
+		ranlib=$(command -v "${prefix}ranlib")
+	fi
+	if command -v "${prefix}strip" > /dev/null 2>&1; then
+		strip_bin=$(command -v "${prefix}strip")
+	fi
+
+	chost=$("${cc}" -dumpmachine 2>/dev/null)
+	build=$(gcc -dumpmachine 2>/dev/null || true)
+	sysroot="${NHOPKG_SYSROOT:-}"
+	if [[ -z "${sysroot}" ]]; then
+		sysroot=$("${cc}" -print-sysroot 2>/dev/null || true)
+	fi
+	[[ "${sysroot}" = "/" ]] && sysroot=""
+
+	# --- Publish the detection result (used by nhopkg_toolchain_setup) ---
+	NHOPKG_TOOLCHAIN_CC="${cc}"
+	NHOPKG_TOOLCHAIN_CXX="${cxx}"
+	NHOPKG_TOOLCHAIN_AR="${ar}"
+	NHOPKG_TOOLCHAIN_RANLIB="${ranlib}"
+	NHOPKG_TOOLCHAIN_STRIP="${strip_bin}"
+	NHOPKG_TOOLCHAIN_CHOST="${chost}"
+	NHOPKG_TOOLCHAIN_BUILD="${build}"
+	NHOPKG_TOOLCHAIN_SYSROOT="${sysroot}"
+	NHOPKG_TOOLCHAIN_CROSS="yes"
+	return 0
+}
+
+# ---------------------------------------------------------
+# nhopkg_toolchain_setup()
+# Description: When --arch (NHOPKG_TARGET_ARCH) selects an architecture
+#    different from the host, export a transparent build environment (compilers,
+#    binutils, pkg-config sysroot, CONFIG_SITE, CMake toolchain file, Meson
+#    cross file and cmake/meson shims) and generate the cross files in
+#    NHOPKG_TMPDIR. Called from build_package() right before nbuild(), so the
+#    nbuild() subshell inherits the environment. The toolchain itself is located
+#    by nhopkg_toolchain_detect(), which nhopkg also calls right after option
+#    parsing to fail fast. Fails hard when no toolchain is available, unless
+#    NHOPKG_ARCH_NOBUILD=yes (packages that do not compile anything).
+# Parameters: none
+# Returns: 0 on native builds or success; exit 1 when the toolchain is missing
+# ---------------------------------------------------------
+nhopkg_toolchain_setup()
+{
+	local target="${NHOPKG_TARGET_ARCH:-}"
+	local cc="" cxx="" ar="" ranlib="" strip_bin=""
+	local chost="" build="" sysroot=""
+	local candidate=""
+
+	# Reuse the preflight result; fail here too when it was skipped.
+	if ! nhopkg_toolchain_detect; then
+		exit 1
+	fi
+	[[ "${NHOPKG_TOOLCHAIN_CROSS}" = "yes" ]] || return 0
+
+	cc="${NHOPKG_TOOLCHAIN_CC}"
+	cxx="${NHOPKG_TOOLCHAIN_CXX}"
+	ar="${NHOPKG_TOOLCHAIN_AR}"
+	ranlib="${NHOPKG_TOOLCHAIN_RANLIB}"
+	strip_bin="${NHOPKG_TOOLCHAIN_STRIP}"
+	chost="${NHOPKG_TOOLCHAIN_CHOST}"
+	build="${NHOPKG_TOOLCHAIN_BUILD}"
+	sysroot="${NHOPKG_TOOLCHAIN_SYSROOT}"
+
+	# Remember the original PATH once, before any shim directory is prepended.
+	if [[ -z "${NHOPKG_TOOLCHAIN_ORIG_PATH+x}" ]]; then
+		NHOPKG_TOOLCHAIN_ORIG_PATH="${PATH}"
+	fi
+
+	# --- Export the build environment inherited by nbuild() ---
+	export CC="${cc}"
+	[[ -n "${cxx}" ]]       && export CXX="${cxx}"
+	[[ -n "${ar}" ]]        && export AR="${ar}"
+	[[ -n "${ranlib}" ]]    && export RANLIB="${ranlib}"
+	[[ -n "${strip_bin}" ]] && export STRIP="${strip_bin}"
+	export CHOST="${chost}"
+	export HOST="${chost}"
+	export BUILD="${build}"
+
+	echog " - Cross-compiling for '${target}' using ${cc}"
+	[[ -n "${chost}" ]] && echog "   CHOST=${chost} BUILD=${build}"
+
+	# --- pkg-config sysroot ---
+	if [[ -n "${sysroot}" ]]; then
+		export PKG_CONFIG_SYSROOT_DIR="${sysroot}"
+		local pcdirs=()
+		for candidate in \
+			"${sysroot}/usr/lib/pkgconfig" \
+			"${sysroot}/usr/share/pkgconfig" \
+			"${sysroot}/usr/lib/${chost}/pkgconfig" \
+			"${sysroot}/lib/pkgconfig" \
+			"${sysroot}/usr/lib64/pkgconfig"; do
+			[[ -d "${candidate}" ]] && pcdirs+=("${candidate}")
+		done
+		if (( ${#pcdirs[@]} > 0 )); then
+			export PKG_CONFIG_LIBDIR
+			PKG_CONFIG_LIBDIR=$(IFS=:; echo "${pcdirs[*]}")
+		fi
+	fi
+
+	# --- Append --sysroot to the compiler/linker flags (idempotent) ---
+	if [[ "${NHOPKG_TOOLCHAIN_BASES_SAVED}" != "yes" ]]; then
+		NHOPKG_TOOLCHAIN_BASE_CFLAGS="${CFLAGS:-}"
+		NHOPKG_TOOLCHAIN_BASE_CXXFLAGS="${CXXFLAGS:-}"
+		NHOPKG_TOOLCHAIN_BASE_LDFLAGS="${LDFLAGS:-}"
+		NHOPKG_TOOLCHAIN_BASES_SAVED="yes"
+	fi
+	if [[ -n "${sysroot}" ]]; then
+		export CFLAGS="${NHOPKG_TOOLCHAIN_BASE_CFLAGS} --sysroot=${sysroot}"
+		export CXXFLAGS="${NHOPKG_TOOLCHAIN_BASE_CXXFLAGS} --sysroot=${sysroot}"
+		export LDFLAGS="${NHOPKG_TOOLCHAIN_BASE_LDFLAGS} --sysroot=${sysroot}"
+	else
+		export CFLAGS="${NHOPKG_TOOLCHAIN_BASE_CFLAGS}"
+		export CXXFLAGS="${NHOPKG_TOOLCHAIN_BASE_CXXFLAGS}"
+		export LDFLAGS="${NHOPKG_TOOLCHAIN_BASE_LDFLAGS}"
+	fi
+
+	# --- Generated files need a live NHOPKG_TMPDIR ---
+	[[ -z "${NHOPKG_TMPDIR}" || ! -d "${NHOPKG_TMPDIR}" ]] && return 0
+
+	local target_norm=""
+	target_norm=$(nhopkg_toolchain_normalize_target "${target}")
+
+	# autoconf site file: makes ./configure without --host cross-compile.
+	local config_site="${NHOPKG_TMPDIR}/config.site"
+	{
+		printf 'host_alias=%s\n' "${chost}"
+		printf 'build_alias=%s\n' "${build}"
+		printf 'target_alias=%s\n' "${chost}"
+		printf 'cross_compiling=yes\n'
+		printf 'CC=%s\n' "${cc}"
+		[[ -n "${cxx}" ]] && printf 'CXX=%s\n' "${cxx}"
+	} > "${config_site}"
+	export CONFIG_SITE="${config_site}"
+
+	# CMake toolchain file.
+	local cmake_tc="${NHOPKG_TMPDIR}/cmake-toolchain.cmake"
+	{
+		printf 'set(CMAKE_SYSTEM_NAME Linux)\n'
+		printf 'set(CMAKE_SYSTEM_PROCESSOR %s)\n' "${target_norm}"
+		printf 'set(CMAKE_C_COMPILER "%s")\n' "${cc}"
+		[[ -n "${cxx}" ]] && printf 'set(CMAKE_CXX_COMPILER "%s")\n' "${cxx}"
+		if [[ -n "${sysroot}" ]]; then
+			printf 'set(CMAKE_SYSROOT "%s")\n' "${sysroot}"
+			printf 'set(CMAKE_FIND_ROOT_PATH "%s")\n' "${sysroot}"
+			printf 'set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n'
+			printf 'set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)\n'
+			printf 'set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)\n'
+			printf 'set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)\n'
+		fi
+	} > "${cmake_tc}"
+
+	# Meson cross file.
+	local meson_cross="${NHOPKG_TMPDIR}/meson-cross.ini"
+	{
+		printf '[binaries]\n'
+		printf "c = '%s'\n" "${cc}"
+		[[ -n "${cxx}" ]]       && printf "cpp = '%s'\n" "${cxx}"
+		[[ -n "${ar}" ]]        && printf "ar = '%s'\n" "${ar}"
+		[[ -n "${strip_bin}" ]] && printf "strip = '%s'\n" "${strip_bin}"
+		[[ -n "${ranlib}" ]]    && printf "ranlib = '%s'\n" "${ranlib}"
+		printf '\n[host_machine]\n'
+		printf "system = 'linux'\n"
+		printf "cpu_family = '%s'\n" "${target_norm}"
+		printf "cpu = '%s'\n" "${target_norm}"
+		printf "endian = 'little'\n"
+		if [[ -n "${sysroot}" ]]; then
+			printf '\n[properties]\n'
+			printf "sys_root = '%s'\n" "${sysroot}"
+		fi
+	} > "${meson_cross}"
+
+	# PATH shims: inject the cross file into plain "cmake"/"meson" invocations.
+	local shim_dir="${NHOPKG_TMPDIR}/cross-shims"
+	mkdir -p "${shim_dir}"
+	local real_cmake="" real_meson=""
+	real_cmake=$(PATH="${NHOPKG_TOOLCHAIN_ORIG_PATH}" command -v cmake 2>/dev/null || true)
+	if [[ -n "${real_cmake}" ]]; then
+		printf '#!/bin/sh\nexec "%s" -DCMAKE_TOOLCHAIN_FILE="%s" "$@"\n' \
+			"${real_cmake}" "${cmake_tc}" > "${shim_dir}/cmake"
+		chmod 0755 "${shim_dir}/cmake"
+	fi
+	real_meson=$(PATH="${NHOPKG_TOOLCHAIN_ORIG_PATH}" command -v meson 2>/dev/null || true)
+	if [[ -n "${real_meson}" ]]; then
+		printf '#!/bin/sh\nexec "%s" --cross-file "%s" "$@"\n' \
+			"${real_meson}" "${meson_cross}" > "${shim_dir}/meson"
+		chmod 0755 "${shim_dir}/meson"
+	fi
+	export PATH="${shim_dir}:${NHOPKG_TOOLCHAIN_ORIG_PATH}"
+
+	return 0
+}

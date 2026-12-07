@@ -427,6 +427,7 @@ setup_tool() {
 	export NHOPKG_CONF=/etc/nhopkg/nhopkg.conf
 	export NHOPKG_LIB="${BUILDDIR}/src/libnhopkg"
 	export NHOPKG_NHOID_LIB="${BUILDDIR}/src/libnhoid"
+	export NHOPKG_TOOLCHAIN_LIB="${BUILDDIR}/src/libnhopkg_toolchain"
 	export NHOPKG_CRYPTO_LIB="${TOOLDIR}/crypto_stub"
 	export NHOPKG_SOURCES_LIB="${BUILDDIR}/src/libnhopkg_sources"
 }

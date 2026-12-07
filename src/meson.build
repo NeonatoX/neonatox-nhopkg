@@ -58,6 +58,13 @@ libnhopkg_download = configure_file(
   configuration: conf
 )
 
+# Configurar librería de cross-compilación en /usr/lib/nhopkg
+libnhopkg_toolchain = configure_file(
+  input: 'libnhopkg_toolchain.in',
+  output: 'libnhopkg_toolchain',
+  configuration: conf
+)
+
 # Configurar librería criptográfica en /usr/lib/nhopkg
 libnhopkg_crypto = configure_file(
   input: 'libnhopkg_crypto.in',
@@ -102,8 +109,8 @@ install_data(
 
 # Instalar librería en libdir/nhopkg (/usr/lib/nhopkg)
 install_data(
-  [libnhopkg, libnhoid, libnhopkg_udepsys, libnhopkg_download, libnhopkg_crypto,
-   libnhopkg_nhouser, libnhopkg_sources],
+  [libnhopkg, libnhoid, libnhopkg_udepsys, libnhopkg_download, libnhopkg_toolchain,
+   libnhopkg_crypto, libnhopkg_nhouser, libnhopkg_sources],
   install_dir: join_paths(get_option('libdir'), 'nhopkg'),
   install_mode: 'rw-r--r--'
 )
