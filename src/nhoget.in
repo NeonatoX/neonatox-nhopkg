@@ -137,8 +137,8 @@ main() {
 		download)
 			local dest="${NHOGET_OUTPUT:-${NHOGET_OUTPUT_DIR:+${NHOGET_OUTPUT_DIR}/${NHOGET_URL##*/}}}"
 			[[ -z "$dest" ]] && dest="${NHOGET_DEST:-${NHOGET_URL##*/}}"
-			nhoget_url "$NHOGET_URL" "$dest" || exit 1
-			if [[ -n "$NHOGET_HASH" ]]; then
+			nhoget_url "$NHOGET_URL" "$dest" "$NHOGET_HASH" || exit 1
+			if [[ -n "$NHOGET_HASH" && "$_NHOGET_URL_SKIPPED" != "1" ]]; then
 				local hash_type="${NHOGET_HASH%%:*}"
 				local hash_val="${NHOGET_HASH#*:}"
 				nhoget_verify_hash "$dest" "$hash_type" "$hash_val" || exit 1
@@ -164,7 +164,12 @@ main() {
 			local name="${NHOGET_URL##*/}"
 			local dest="../${name}"
 			echog "   Downloading patch: $name"
-			nhoget_url "$NHOGET_URL" "$dest" || exit 1
+			nhoget_url "$NHOGET_URL" "$dest" "$NHOGET_HASH" || exit 1
+			if [[ -n "$NHOGET_HASH" && "$_NHOGET_URL_SKIPPED" != "1" ]]; then
+				local hash_type="${NHOGET_HASH%%:*}"
+				local hash_val="${NHOGET_HASH#*:}"
+				nhoget_verify_hash "$dest" "$hash_type" "$hash_val" || exit 1
+			fi
 			;;
 	esac
 }

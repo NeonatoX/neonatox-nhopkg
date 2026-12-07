@@ -38,6 +38,7 @@ NHOGET_BACKEND="${NHOGET_BACKEND:-auto}"
 NHOGET_TIMEOUT="${NHOGET_TIMEOUT:-20}"
 NHOGET_RETRIES="${NHOGET_RETRIES:-3}"
 NHOGET_RESUME="${NHOGET_RESUME:-yes}"
+_NHOGET_URL_SKIPPED=0
 
 # ---- Internal helpers ----
 
@@ -82,11 +83,34 @@ nhoget_detect_backend() {
 nhoget_url() {
 	local url="$1"
 	local output="$2"
+	local hash_spec="${3:-}"
 	local backend
+	_NHOGET_URL_SKIPPED=0
 	backend=$(nhoget_detect_backend) || {
 		nhoget_msg err "No download backend available (install wget or curl)"
 		return 1
 	}
+
+	# If a hash is declared and the output file already exists with a matching
+	# hash, skip the download entirely.
+	if [[ -n "$hash_spec" && -f "$output" ]]; then
+		local _h_type="${hash_spec%%:*}"
+		local _h_val="${hash_spec#*:}"
+		local _computed=""
+		_computed=$(nhoget_compute_hash "$output" "$_h_type" 2>/dev/null) || _computed=""
+		if [[ -n "$_computed" ]]; then
+			_computed=$(echo "$_computed" | tr '[:upper:]' '[:lower:]')
+			_h_val=$(echo "$_h_val" | tr '[:upper:]' '[:lower:]')
+			if [[ "$_computed" = "$_h_val" ]]; then
+				nhoget_msg info "Already present, hash matches: skipping download: $output"
+				_NHOGET_URL_SKIPPED=1
+				return 0
+			else
+				nhoget_msg warn "File exists but hash mismatch, re-downloading: $output"
+				rm -f "$output"
+			fi
+		fi
+	fi
 
 	local resume_flag=""
 	[[ "$NHOGET_RESUME" = "yes" ]] && resume_flag="yes"
@@ -140,12 +164,13 @@ nhoget_url_wget_bb() {
 
 # ---- Hash verification ----
 
-nhoget_verify_hash() {
+# nhoget_compute_hash() — Compute the hash of a file and print it to stdout.
+# Usage: nhoget_compute_hash <file> <type>
+# Returns 0 on success, 1 on compute failure, 2 on unknown/unsupported type.
+nhoget_compute_hash() {
 	local file="$1"
 	local hash_type="$2"
-	local expected_hash="$3"
-	local pkg_name="${4:-unknown}"
-	local hash_cmd computed_hash
+	local hash_cmd
 
 	case "$hash_type" in
 		md5|MD5)		hash_cmd="md5sum" ;;
@@ -167,8 +192,21 @@ nhoget_verify_hash() {
 		return 2
 	fi
 
+	local computed_hash=""
 	computed_hash=$("${_hash_cmd[@]}" "$file" 2>/dev/null | awk '{print $1}')
 	[[ -z "$computed_hash" ]] && { nhoget_msg err "Failed to compute $hash_type hash"; return 1; }
+	echo "$computed_hash"
+	return 0
+}
+
+nhoget_verify_hash() {
+	local file="$1"
+	local hash_type="$2"
+	local expected_hash="$3"
+	local pkg_name="${4:-unknown}"
+	local computed_hash=""
+
+	computed_hash=$(nhoget_compute_hash "$file" "$hash_type") || return $?
 
 	expected_hash=$(echo "$expected_hash" | tr '[:upper:]' '[:lower:]')
 	computed_hash=$(echo "$computed_hash" | tr '[:upper:]' '[:lower:]')
