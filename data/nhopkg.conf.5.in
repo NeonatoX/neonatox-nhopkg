@@ -390,9 +390,43 @@ filename (instead of \fBuname -m\fR), e.g. \fBaarch64\fR or \fBx86_64-musl\fR.
 Only applies in packaging mode (\fBNHOPKG_PACKAGING=yes\fR); ignored otherwise,
 so a native build never registers an installed package with a mismatched Arch.
 Overridable per-invocation with \fB\-\-arch\fR (which also requires packaging).
-Only affects package metadata and naming (no toolchain or sysroot changes).
+When it differs from the host, the build is a real cross-build: a cross
+toolchain is located (see \fBNHOPKG_CROSS_PREFIX\fR) and nhopkg exports
+\fBCC\fR, \fBCXX\fR, \fBAR\fR, \fBSTRIP\fR, \fBRANLIB\fR, \fBCHOST\fR,
+\fBHOST\fR, \fBBUILD\fR, \fBPKG_CONFIG_SYSROOT_DIR\fR,
+\fBPKG_CONFIG_LIBDIR\fR and \fBCONFIG_SITE\fR, and generates CMake and Meson
+cross files. If no toolchain is found the build stops with a clear message.
 Default:
 .I "" (empty)
+.TP
+.B NHOPKG_CROSS_PREFIX
+Prefix of the cross toolchain used when \fBNHOPKG_TARGET_ARCH\fR differs from
+the host, e.g. \fBaarch64-linux-gnu-\fR makes nhopkg use
+\fB${NHOPKG_CROSS_PREFIX}gcc\fR, \fBg++\fR, \fBar\fR, \fBstrip\fR and
+\fBranlib\fR. When empty, nhopkg searches \fBPATH\fR for well-known names
+(Debian/Ubuntu/Arch, musl and Buildroot). An explicit prefix that does not
+resolve is an error and never falls back to the table.
+Default:
+.I "" (empty)
+.TP
+.B NHOPKG_SYSROOT
+Override the sysroot reported by the cross compiler (\fB${CC}
+\-print\-sysroot\fR). Empty means use whatever the toolchain reports. Ignored
+for native builds.
+Default:
+.I "" (empty)
+.TP
+.B NHOPKG_ARCH_NOBUILD
+Allow a cross build of a package that does not compile anything (scripts,
+data, prebuilt binaries) when no cross toolchain is installed. Set to
+.I yes
+to continue in metadata-only mode with a warning; otherwise a cross build
+without a toolchain fails with a clear message. Values:
+.I no
+(default) or
+\fIyes\fR.
+Default:
+.I "" (empty, same as no)
 .SS "13. Database"
 .TP
 .B NHOPKG_DB
@@ -470,7 +504,11 @@ NHOPKG_CMAKE_BUILD_PARALLEL_LEVEL=""
 # --- Packaging mode ---
 # NHOPKG_PACKAGING=yes   # build .nho into a staging DESTDIR (no install)
 # NHOPACKAGING=/path/to/staging
-# NHOPKG_TARGET_ARCH=aarch64   # # Arch: and .nho filename (else uname -m)
+# NHOPKG_TARGET_ARCH=aarch64   # # Arch: and .nho filename (else uname -m);
+#                              # a foreign arch enables cross-compilation
+# NHOPKG_CROSS_PREFIX=aarch64-linux-gnu-   # explicit cross toolchain prefix
+# NHOPKG_SYSROOT=/path/to/sysroot          # override the reported sysroot
+# NHOPKG_ARCH_NOBUILD=no                   # yes: metadata-only without toolchain
 
 # --- Source package creation ---
 FIND_DIRS="/bin /boot /etc /lib /opt /sbin /srv /usr"

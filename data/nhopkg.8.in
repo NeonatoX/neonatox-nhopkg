@@ -149,8 +149,23 @@ of \fBuname -m\fR (e.g. \fBaarch64\fR, \fBx86_64-musl\fR). Only valid together
 with \fB\-\-packaging\fR (or \fBNHOPKG_PACKAGING=yes\fR): re-labelling a
 package that is installed and registered on the live system would make its
 Arch not match the host, so nhopkg refuses \fB--arch\fR outside packaging mode.
-Only affects package metadata and naming \-\- it never changes the toolchain or
-sysroot.
+When \fIarch\fR differs from the host, nhopkg activates real cross-compilation:
+it looks up a cross toolchain (or uses \fBNHOPKG_CROSS_PREFIX\fR), exports
+\fBCC\fR, \fBCXX\fR, \fBAR\fR, \fBSTRIP\fR, \fBRANLIB\fR, \fBCHOST\fR,
+\fBHOST\fR and \fBBUILD\fR, sets \fBPKG_CONFIG_SYSROOT_DIR\fR,
+\fBPKG_CONFIG_LIBDIR\fR and \fBCONFIG_SITE\fR, and generates CMake and Meson
+cross files so common autotools/CMake/Meson recipes cross-compile
+transparently. If no toolchain is found the build fails with a clear message,
+unless \fBNHOPKG_ARCH_NOBUILD=yes\fR is set for packages that do not compile
+anything (scripts, data, prebuilt binaries).
+.TP
+.B \fI--check-arch\fR
+After the build, verify that every ELF file in the staging directory matches
+the architecture selected with \fB--arch\fR. File headers are read with
+\fBreadelf\fR, falling back to \fBneoelf\fR, and the build aborts before the
+\fI.nho\fR is created if a binary has the wrong architecture. It is a read-only
+pass and is only valid together with \fB--arch\fR. If neither \fBreadelf\fR nor
+\fBneoelf\fR is available, the check is skipped with a warning.
 .TP
 .B \-\-verify-package-signature
 Verify the GPG signature of a package before installing it.

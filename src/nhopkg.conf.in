@@ -351,8 +351,27 @@ NHOPACKAGING="${NHOPACKAGING:-}"
 # Only applies in packaging mode (NHOPKG_PACKAGING=yes); otherwise it is
 # ignored so a native build can never register an installed package with a
 # mismatched Arch. Overridable per-invocation with --arch (which also requires
-# packaging mode). Affects only metadata/naming (no toolchain or sysroot changes).
+# packaging mode). When it differs from the host, --arch enables real
+# cross-compilation: nhopkg looks up a cross toolchain and exports CC, CXX,
+# AR, STRIP, RANLIB, CHOST, HOST, BUILD, PKG_CONFIG_SYSROOT_DIR,
+# PKG_CONFIG_LIBDIR and CONFIG_SITE, and generates CMake/Meson cross files.
 NHOPKG_TARGET_ARCH="${NHOPKG_TARGET_ARCH:-}"
+
+# Prefix of the cross toolchain to use when the target arch differs from the
+# host. For example "aarch64-linux-gnu-" makes nhopkg use
+# ${NHOPKG_CROSS_PREFIX}gcc, g++, ar, strip and ranlib. When empty, nhopkg
+# searches PATH for well-known names (Debian/Ubuntu/Arch, musl and Buildroot).
+NHOPKG_CROSS_PREFIX="${NHOPKG_CROSS_PREFIX:-}"
+
+# Override the sysroot reported by the cross compiler (${CC} -print-sysroot).
+# Empty means use whatever the toolchain reports. Ignored for native builds.
+NHOPKG_SYSROOT="${NHOPKG_SYSROOT:-}"
+
+# Allow --arch builds of packages that do not compile anything (scripts, data,
+# prebuilt binaries) when no cross toolchain is installed. Set to "yes" to
+# continue in metadata-only mode with a warning; otherwise a cross build
+# without a toolchain fails with a clear message.
+NHOPKG_ARCH_NOBUILD="${NHOPKG_ARCH_NOBUILD:-}"
 
 
 #==============================================================================

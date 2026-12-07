@@ -210,7 +210,10 @@ Build binary packages without touching the running system. Only applies to the b
 |---|---|---|---|
 | `NHOPKG_PACKAGING` | `no` | `yes`, `no` | Build the `.nho` into a staging `DESTDIR`: recipes install into `NHOPACKAGING`, the package is not registered in the database and no install hook runs. The live system is otherwise left alone: an already installed package stays installed, dependencies are not installed, the system caches and the locate database are not refreshed |
 | `NHOPACKAGING` | `""` (empty) | Valid directory path | Staging directory. If empty, auto-created with `mktemp` inside `TMPDIR` and removed after the build; a user-provided directory is never removed |
-| `NHOPKG_TARGET_ARCH` | `""` (empty) | Arch label (`aarch64`, `x86_64-musl`, ...) | Use this architecture for `# Arch:` and the `.nho` filename instead of `uname -m`. **Only applies with `NHOPKG_PACKAGING=yes`** (otherwise ignored, so a native build never registers a mismatched Arch). Metadata only; no toolchain/sysroot changes. Overridable with `--arch` (also requires packaging) |
+| `NHOPKG_TARGET_ARCH` | `""` (empty) | Arch label (`aarch64`, `x86_64-musl`, ...) | Use this architecture for `# Arch:` and the `.nho` filename instead of `uname -m`. **Only applies with `NHOPKG_PACKAGING=yes`** (otherwise ignored, so a native build never registers a mismatched Arch). Overridable with `--arch` (also requires packaging). When it differs from the host it enables real cross-compilation: a cross toolchain is located and `CC`, `CXX`, `AR`, `STRIP`, `RANLIB`, `CHOST`, `HOST`, `BUILD`, `PKG_CONFIG_SYSROOT_DIR`, `PKG_CONFIG_LIBDIR`, `CONFIG_SITE` are exported, plus generated CMake/Meson cross files |
+| `NHOPKG_CROSS_PREFIX` | `""` (empty) | Toolchain prefix (e.g. `aarch64-linux-gnu-`) | Explicit cross toolchain prefix: uses `${NHOPKG_CROSS_PREFIX}gcc`, `g++`, `ar`, `strip` and `ranlib`. When empty, nhopkg searches `PATH` for well-known names (Debian/Ubuntu/Arch, musl and Buildroot). An explicit prefix that does not resolve is an error and never falls back to the table |
+| `NHOPKG_SYSROOT` | `""` (empty) | Directory path | Override the sysroot reported by the cross compiler (`${CC} -print-sysroot`). Ignored for native builds |
+| `NHOPKG_ARCH_NOBUILD` | `""` (empty) | `yes`, `no` | Allow a cross build of packages that compile nothing (scripts, data, prebuilt binaries) when no cross toolchain is installed: `yes` continues in metadata-only mode with a visible warning; otherwise the build fails with a clear message |
 
 Recipes must honor `DESTDIR` (e.g. `make install DESTDIR="$DESTDIR"`). If the
 recipe installs nothing into the staging dir, the build aborts with a clear
@@ -218,8 +221,12 @@ message (no fallback to scanning `/`). Can also be activated per-invocation
 with `nhopkg -b paquete.srcnho --packaging`. To build the `.nho` for another
 architecture (aarch64, x86_64-musl, ...) set `NHOPKG_TARGET_ARCH` or pass
 `--arch <arch>` — **only valid in packaging mode** (it would make the Arch of an
-installed/registered package mismatch the host). Only `# Arch:` and the
-filename change, the toolchain is untouched:
+installed/registered package mismatch the host). When the target differs from
+the host this is a real cross-build: nhopkg locates a cross toolchain (see
+`NHOPKG_CROSS_PREFIX`) or fails with the candidate list, exports the compiler
+and binutils variables plus the pkg-config sysroot and `CONFIG_SITE`, and
+generates CMake/Meson cross files. `--check-arch` additionally verifies after
+the build that every ELF file matches the target before the `.nho` is created.
 
 A required dependency (`Dep(post)`, `BuildDep`) that is not installed stops the
 build with the list of what is missing and status 1, installing nothing; a
@@ -314,7 +321,11 @@ NHOPKG_CMAKE_BUILD_PARALLEL_LEVEL=""
 # --- Packaging Mode ---
 # NHOPKG_PACKAGING=yes   # build .nho into a staging DESTDIR (no install)
 # NHOPACKAGING=/path/to/staging  # custom staging dir (left in place)
-# NHOPKG_TARGET_ARCH=aarch64    # # Arch: + .nho name (packaging only; else uname -m) --arch variant
+# NHOPKG_TARGET_ARCH=aarch64    # # Arch: + .nho name (packaging only; else uname -m);
+#                               # a foreign arch enables cross-compilation
+# NHOPKG_CROSS_PREFIX=aarch64-linux-gnu-  # explicit cross toolchain prefix
+# NHOPKG_SYSROOT=/path/to/sysroot         # override the reported sysroot
+# NHOPKG_ARCH_NOBUILD=no                  # yes: metadata-only without toolchain
 
 # --- Source Package Creation ---
 FIND_DIRS="/bin /boot /etc /lib /opt /sbin /srv /usr"

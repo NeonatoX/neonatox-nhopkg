@@ -64,9 +64,13 @@ reported and the build carries on. Once the `.nho` is installed,
 > take the variable out of the conf first.
 
 To label the `.nho` for another architecture (`# Arch:` and filename), use
-`--arch <arch>` or `NHOPKG_TARGET_ARCH` — only valid in packaging mode and only
-metadata changes (a package installed on a real system must keep its host
-Arch); the toolchain is not touched.
+`--arch <arch>` or `NHOPKG_TARGET_ARCH` — only valid in packaging mode (a
+package installed on a real system must keep its host Arch). When the target
+differs from the host the build is a real cross-build: nhopkg locates a cross
+toolchain or fails with the candidate list, and exports the compiler, binutils,
+pkg-config and `CONFIG_SITE` variables plus generated CMake/Meson cross files.
+Use `--check-arch` to verify the ELF architecture of the result before the
+`.nho` is created.
 
 ## Source types
 
