@@ -52,6 +52,14 @@ else
 fi
 
 #==============================================================================
+# Section: nhoid format library (external library)
+#==============================================================================
+NHOPKG_NHOID_LIB="${NHOPKG_NHOID_LIB:-@prefix@/lib/nhopkg/libnhoid}"
+if [[ -e "${NHOPKG_NHOID_LIB}" ]]; then
+	source "${NHOPKG_NHOID_LIB}" 2> /dev/null
+fi
+
+#==============================================================================
 # Section: Build Environment Setup
 #------------------------------------------------------------------------------
 # This section processes nhopkg.conf variables and exports them for nbuild().
@@ -935,7 +943,7 @@ bin_install_setting_up()
 # Host-side NHOPKG_* overrides (--root style paths) do not exist inside the
 # target: drop them so in-target tools fall back to their baked defaults, then
 # load the target's conf + libnhopkg (noemptyfuncs and package helpers).
-unset NHOPKG_CONF NHOPKG_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_CRYPTO_LIB NHOPKG_SOURCES_LIB NHOPKG_BB_DIR NHOPKG_BB_SETUP
+unset NHOPKG_CONF NHOPKG_LIB NHOPKG_NHOID_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_CRYPTO_LIB NHOPKG_SOURCES_LIB NHOPKG_BB_DIR NHOPKG_BB_SETUP
 $(nhopkg_chroot_prelude)
 # get info like name version, etc.
 get_basic_data ${_nh_path}
@@ -1280,7 +1288,7 @@ remove_package_all()
 # Host-side NHOPKG_* overrides (--root style paths) do not exist inside the
 # target: drop them so in-target tools fall back to their baked defaults, then
 # load the target's conf + libnhopkg (noemptyfuncs and package helpers).
-unset NHOPKG_CONF NHOPKG_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_CRYPTO_LIB NHOPKG_SOURCES_LIB NHOPKG_BB_DIR NHOPKG_BB_SETUP
+unset NHOPKG_CONF NHOPKG_LIB NHOPKG_NHOID_LIB NHOPKG_UDEP_LIB NHOPKG_DOWNLOAD_LIB NHOPKG_CRYPTO_LIB NHOPKG_SOURCES_LIB NHOPKG_BB_DIR NHOPKG_BB_SETUP
 $(nhopkg_chroot_prelude)
 source ${_nh_path}
 npostremove
@@ -1925,188 +1933,6 @@ get_build_time()
 	fi
 	BUILD_TIME=$((${FINAL_DATE} - ${INITIAL_DATE}))
 	BUILD_TIME=$((${BUILD_TIME}/60))
-}
-## build_nhoid_to_bin(). Create a new nhoid file for binary packages from nhoid for source packages.
-# Usage: build_nhoid_to_bin (without arguments)
-build_nhoid_to_bin()
-{
-	local part="$1"  # Parameter for subpackages. If there is no part, we use the main package
-	if [[ -z "${part}" ]]; then
-		part=""
-	fi
-	get_package_display_name "$part"
-	
-	# Touch new nhoid.
-	touch "${NHOPKG_TMPDIR}/nhoid"
-	grep '^#%NHO-0.5' "${NHOPKG_TMPDIR}/.nhoid" > "${NHOPKG_TMPDIR}/nhoid"
-	grep '^# Package Maintainer:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	echo >> "${NHOPKG_TMPDIR}/nhoid"
-	# Multilib name if it is
-	echo -e "# Name:\t${PKG_DISPLAY_NAME}" >> "${NHOPKG_TMPDIR}/nhoid"
-	grep '^# Version:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	grep '^# Release:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	# Per-split License_<part>, otherwise the base one. Unlike Group or
-	# Repository, License is not optional: a split with no license of its own
-	# inherits the package's rather than ending up with no license at all.
-	local split_license=""
-	[ -n "${part}" ] && split_license=$(nhoid_copy_split_field "License" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" 2> /dev/null | head -n 1)
-	if [ -n "${split_license}" ]; then
-		printf '%s\n' "${split_license}" >> "${NHOPKG_TMPDIR}/nhoid"
-	else
-		grep '^# License:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	fi
-	grep '^# Metapackage:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	# lib32- prefix for lib32 packages with defined groups, also correct groups according to the split package in the binary nhoid
-	if [ "$part" = "lib32" ] && grep -q '^# Group:' "${NHOPKG_TMPDIR}/.nhoid"; then
-		grpval=$(grep '^# Group:' "${NHOPKG_TMPDIR}/.nhoid" | sed 's/^# Group:\t//')
-		[ -n "$grpval" ] && printf "# Group:\tlib32-%s\n" "$grpval" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	elif [ -n "$part" ] && [ "$part" != "lib32" ]; then
-		nhoid_copy_split_field "Group" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	else
-		grep '^# Group:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	fi
-	# Force "multilib" as repo in lib32 packages
-	if [ "$part" = "lib32" ]; then
-	echo -e "# Repository:\tmultilib" >> "${NHOPKG_TMPDIR}/nhoid"
-# Allow set repositories on split packages, default to extra
-	elif [ -n "$part" ] && [ "$part" != "lib32" ]; then
-	# Repository_<part> if there is one, extra otherwise. Note the default is
-	# a literal, not the base package's repository: a split that does not ask
-	# for a repository goes to extra, it does not inherit one. The old code
-	# wrote "|| echo -e '# Repository:\textra'" after a pipeline, which never
-	# fired: without pipefail a pipeline returns its last command's status and
-	# sed exits 0 even when grep matched nothing. A split with no
-	# Repository_<part> was therefore published with no Repository field at all.
-		local split_repo=""
-		split_repo=$(nhoid_copy_split_field "Repository" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" 2> /dev/null | head -n 1)
-		if [ -n "${split_repo}" ]; then
-			printf '%s\n' "${split_repo}" >> "${NHOPKG_TMPDIR}/nhoid"
-		else
-			echo -e "# Repository:\textra" >> "${NHOPKG_TMPDIR}/nhoid"
-		fi
-	else
-	# Copy the Repository field if it exists
-	grep '^# Repository:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	fi
-	# Add new arch.
-	# Determine architecture correctly based on source/type package
-	original_arch=$(grep "^# Arch:" "${NHOPKG_TMPDIR}/.nhoid" 2>/dev/null | awk -F'\t' '{print $2}' | tr -d '[:space:]')
-	if [[ "$part" == "doc" || "$part" == "docs" ]]; then
-		final_arch="any"
-	elif [[ -n "${original_arch}" ]] && ([[ "${original_arch}" == "noarch" ]] || [[ "${original_arch}" == "all" ]] || [[ "${original_arch}" == "any" ]]); then
-		final_arch="${original_arch}"
-	elif [[ "${NHOPKG_PACKAGING}" = "yes" && -n "${NHOPKG_TARGET_ARCH}" ]]; then
-		# NHOPKG_TARGET_ARCH (or --arch, only valid in packaging mode) overrides
-		# the host arch from uname -m for the binary metadata.
-		final_arch="${NHOPKG_TARGET_ARCH}"
-	else
-		final_arch="${BUILD_ARCH}"
-	fi
-	echo -e "# Arch:\t${final_arch}" >> "${NHOPKG_TMPDIR}/nhoid"
-	echo -e "# OS:\t${PACKAGE_OS}" >> "${NHOPKG_TMPDIR}/nhoid"
-	echo -e "# Installed-Size:\t${PACKAGE_SIZE} KB" >> "${NHOPKG_TMPDIR}/nhoid"
-	echo -e "# Build-Duration:\t${BUILD_TIME} min" >> "${NHOPKG_TMPDIR}/nhoid"
-	echo -e "# Build-Date:\t${BUILD_DATE}" >> "${NHOPKG_TMPDIR}/nhoid"
-	echo -e "# Build-Host:\t${BUILD_HOST}" >> "${NHOPKG_TMPDIR}/nhoid"
-	grep '^# Url:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	# Use specific subpackage description if it exists, otherwise use generic + note
-	if [[ -n "${part}" ]]; then
-	# The per-part description stashed by get_nhoid_data(), looked up by name
-		# instead of through an eval.
-		local specific_desc="${nhoid_description_by_part[${part}]:-}"
-			if [[ -n "${specific_desc}" ]]; then
-				echo -e "# Description:\t${specific_desc}" >> "${NHOPKG_TMPDIR}/nhoid"
-			else
-				echo -e "# Description:\t${pkgdescription} (${part} files.)" >> "${NHOPKG_TMPDIR}/nhoid"
-			fi
-		else
-	# Main package: use base description
-			echo -e "# Description:\t${pkgdescription}" >> "${NHOPKG_TMPDIR}/nhoid"
-	fi
-	# Add new SHA256
-	echo -e "# SHA256:\t${PACKAGESHA256}" >> "${NHOPKG_TMPDIR}/nhoid"
-	# Add Provides and Conflicts (support split packages)
-	if [[ -n "${part}" ]]; then
-		# Subpackage: look for Replaces_$part, Provides_$part and Conflicts_$part
-		echo >> "${NHOPKG_TMPDIR}/nhoid"
-		nhoid_copy_split_field "Replaces" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-		nhoid_copy_split_field "Provides" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-		nhoid_copy_split_field "Conflicts" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	else
-		# Main package: use base Replaces, Provides and Conflicts
-		echo >> "${NHOPKG_TMPDIR}/nhoid"
-		grep -h "^# Replaces:" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-		grep -h "^# Provides:" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-		grep -h "^# Conflicts:" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	fi
-	echo >> "${NHOPKG_TMPDIR}/nhoid"
-	
-	# Add Backup (support split packages)  
-	if [[ -n "${part}" ]]; then  
-		# Subpackage: look for Backup_$part
-		nhoid_copy_split_field "Backup" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	else
-		# Main package: use base Backup
-		grep -h "^# Backup:" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
-	fi
-
-	echo >> "${NHOPKG_TMPDIR}/nhoid"
-	# Add dependencies.
-	# === Add dependencies: one line per Dep(post):, preserving both fields ===
-	# Process required dependencies: one line per dependency
-	while IFS= read -r dep_data; do
-		dep_data="${dep_data#\# Dep(post):}"
-		dep_data="${dep_data#"${dep_data%%[![:space:]]*}"}"
-		if [[ -n "${dep_data}" ]]; then
-			echo -e "# Dep(post):\t${dep_data}" >> "${NHOPKG_TMPDIR}/nhoid"
-		fi
-	done < <(nhoid_copy_split_field "Dep" "(post)" "${part}" "${NHOPKG_TMPDIR}/.nhoid")
-	# Process optional dependencies: one line per dependency
-	while IFS= read -r opt_dep_data; do
-		opt_dep_data="${opt_dep_data#\# OptionalDep(post):}"
-		opt_dep_data="${opt_dep_data#"${opt_dep_data%%[![:space:]]*}"}"
-		if [[ -n "${opt_dep_data}" ]]; then
-			echo -e "# OptionalDep(post):\t${opt_dep_data}" >> "${NHOPKG_TMPDIR}/nhoid"
-		fi
-	done < <(nhoid_copy_split_field "OptionalDep" "(post)" "${part}" "${NHOPKG_TMPDIR}/.nhoid")
-	
-   	# Add npostinstall() and npostremove() to nhoid.
-	echo >> "${NHOPKG_TMPDIR}/nhoid"
-	
-	# Add npostinstall() or npostinstall_part() to nhoid, with fallback
-# Determine names for install and remove
-INSTALL_GENERIC="npostinstall"
-REMOVE_GENERIC="npostremove"
-INSTALL_SPECIFIC="npostinstall${part:+_}${part}"
-REMOVE_SPECIFIC="npostremove${part:+_}${part}"
-
-# === npostinstall logic for splitpackages ===
-if nhoid_has_function "${INSTALL_SPECIFIC}" "${NHOPKG_TMPDIR}/.nhoid"; then
-	nhoid_extract_function "${INSTALL_SPECIFIC}" "npostinstall" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	echogn "\t** Using for post-install: " && echo "${INSTALL_SPECIFIC}()"
-elif nhoid_has_function "${INSTALL_GENERIC}" "${NHOPKG_TMPDIR}/.nhoid"; then
-	nhoid_extract_function "${INSTALL_GENERIC}" "npostinstall" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	echogn "\t** Using as fallback for post-install: " && echo "${INSTALL_GENERIC}()"
-else
-	echo 'npostinstall() {' >> "${NHOPKG_TMPDIR}/nhoid"
-	echo '	noemptyfuncs' >> "${NHOPKG_TMPDIR}/nhoid"
-	echo '}' >> "${NHOPKG_TMPDIR}/nhoid"
-	echog "Warning: No ${INSTALL_SPECIFIC}() or npostinstall() found. Using placeholder."
-fi
-
-# === npostremove logic  for splitpackages ===
-if nhoid_has_function "${REMOVE_SPECIFIC}" "${NHOPKG_TMPDIR}/.nhoid"; then
-	nhoid_extract_function "${REMOVE_SPECIFIC}" "npostremove" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	echogn "\t** Using for post-remove: " && echo "${REMOVE_SPECIFIC}()"
-elif nhoid_has_function "${REMOVE_GENERIC}" "${NHOPKG_TMPDIR}/.nhoid"; then
-	nhoid_extract_function "${REMOVE_GENERIC}" "npostremove" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
-	echogn "\t** Using as fallback for post-remove: " && echo "${REMOVE_GENERIC}()"
-else
-	echo 'npostremove() {' >> "${NHOPKG_TMPDIR}/nhoid"
-	echo '	noemptyfuncs' >> "${NHOPKG_TMPDIR}/nhoid"
-	echo '}' >> "${NHOPKG_TMPDIR}/nhoid"
-	echog "Warning: No ${REMOVE_SPECIFIC}() or npostremove() found. Using placeholder."
-fi
 }
 ## build_make_binary_package(). Creates binary package from builded package.
 # Usage: build_make_binary_package (with/without split arguments)

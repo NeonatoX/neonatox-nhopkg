@@ -426,6 +426,7 @@ setup_tool() {
 	# libraries are loaded from these, not from $prefix.
 	export NHOPKG_CONF=/etc/nhopkg/nhopkg.conf
 	export NHOPKG_LIB="${BUILDDIR}/src/libnhopkg"
+	export NHOPKG_NHOID_LIB="${BUILDDIR}/src/libnhoid"
 	export NHOPKG_CRYPTO_LIB="${TOOLDIR}/crypto_stub"
 	export NHOPKG_SOURCES_LIB="${BUILDDIR}/src/libnhopkg_sources"
 }

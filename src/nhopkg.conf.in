@@ -50,6 +50,16 @@ NHOPKG_DOWNLOAD_LIB="${NHOPKG_DOWNLOAD_LIB:-@prefix@/lib/nhopkg/libnhopkg_downlo
 # Crypto library (signing/verification)
 NHOPKG_CRYPTO_LIB="${NHOPKG_CRYPTO_LIB:-@prefix@/lib/nhopkg/libnhopkg_crypto}"
 
+# nhoid format library (parsing, validation, generation)
+NHOPKG_NHOID_LIB="${NHOPKG_NHOID_LIB:-@prefix@/lib/nhopkg/libnhoid}"
+
+# Advanced: nhoid format versions accepted when reading a package.
+# Default: only the version this nhopkg writes (currently 0.5), which keeps the
+# historical behaviour of refusing packages built by another format version.
+# Add older/newer versions here to opt in to reading them, e.g. "0.4 0.5".
+# A version is only readable once a parser for it exists.
+# NHOID_ACCEPTED_VERSIONS="0.5"
+
 # Lock file to avoid multiple nhopkg instances running at the same time
 NHOPKG_LOCKFILE=/var/lock/nhopkg
 

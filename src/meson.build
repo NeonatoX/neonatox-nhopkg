@@ -37,6 +37,13 @@ libnhopkg = configure_file(
   configuration: conf
 )
 
+# Configurar librería de formato nhoid en /usr/lib/nhopkg
+libnhoid = configure_file(
+  input: 'libnhoid.in',
+  output: 'libnhoid',
+  configuration: conf
+)
+
 # Configurar librería de resolución de dependencias en /usr/lib/nhopkg
 libnhopkg_udepsys = configure_file(
   input: 'libnhopkg_udepsys.in',
@@ -95,7 +102,7 @@ install_data(
 
 # Instalar librería en libdir/nhopkg (/usr/lib/nhopkg)
 install_data(
-  [libnhopkg, libnhopkg_udepsys, libnhopkg_download, libnhopkg_crypto,
+  [libnhopkg, libnhoid, libnhopkg_udepsys, libnhopkg_download, libnhopkg_crypto,
    libnhopkg_nhouser, libnhopkg_sources],
   install_dir: join_paths(get_option('libdir'), 'nhopkg'),
   install_mode: 'rw-r--r--'

@@ -26,8 +26,9 @@ mkdir -p "${TOOLDIR}"
 
 TOOL_SRC="${BUILDDIR}/src/nhopkg"
 LIB_SRC="${BUILDDIR}/src/libnhopkg"
+NHOID_SRC="${BUILDDIR}/src/libnhoid"
 UDEP_SRC="${BUILDDIR}/src/libnhopkg_udepsys"
-for f in "${TOOL_SRC}" "${LIB_SRC}" "${UDEP_SRC}"; do
+for f in "${TOOL_SRC}" "${LIB_SRC}" "${NHOID_SRC}" "${UDEP_SRC}"; do
 	[[ -f "${f}" ]] || die "not found: ${f} (run meson setup first)"
 done
 
@@ -70,7 +71,7 @@ mapfile -d '' BLOCKS < <(split_blocks "${TOOL_SRC}")
     If they moved, update split_blocks() here, otherwise nothing below is
     testing anything."
 
-GET_BASIC="$(fn_body "${LIB_SRC}" get_basic_data)"
+GET_BASIC="$(fn_body "${NHOID_SRC}" get_basic_data)"
 DISPLAY="$(fn_body "${TOOL_SRC}" get_package_display_name)"
 CHECK="$(fn_body "${TOOL_SRC}" check_if_installed_package)"
 CONFLICTS="$(fn_body "${UDEP_SRC}" dep_check_conflicts)"

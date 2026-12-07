@@ -52,6 +52,12 @@ if [[ -e "${NHOPKG_DOWNLOAD_LIB}" ]]; then
 	source "${NHOPKG_DOWNLOAD_LIB}" 2> /dev/null
 fi
 
+# Get nhoid format library
+NHOPKG_NHOID_LIB="${NHOPKG_NHOID_LIB:-@prefix@/lib/nhopkg/libnhoid}"
+if [[ -e "${NHOPKG_NHOID_LIB}" ]]; then
+	source "${NHOPKG_NHOID_LIB}" 2> /dev/null
+fi
+
 #==============================================================================
 # Section: Usage
 #==============================================================================
@@ -171,132 +177,6 @@ prompt_multi() {
 	echog "${prompt_text} (space separated, Enter to skip):"
 	read -er input_val
 	eval $var_name=\"$input_val\"
-}
-
-#==============================================================================
-# Section: nhoid generation helpers
-#==============================================================================
-get_checksum() {
-	local type="$1"
-	local file="$2"
-
-	case "$type" in
-		MD5)    md5sum "$file" ;;
-		SHA256) sha256sum "$file" ;;
-		SHA512) sha512sum "$file" ;;
-		BSUM)   b2sum "$file" ;;
-	esac
-}
-
-normalize_hash_type() {
-	local type="${1:-sha256}"
-	type=$(echo "$type" | tr '[:upper:]' '[:lower:]')
-	case "$type" in
-		md5)         echo "MD5" ;;
-		sha256)      echo "SHA256" ;;
-		sha512)      echo "SHA512" ;;
-		bsum|b2sum)  echo "BSUM" ;;
-		*)           echo "SHA256" ;;
-	esac
-}
-
-write_nhoid_header() {
-	local nhoid_file="$1"
-	cat > "$nhoid_file" <<EOF
-#%NHO-0.5
-# Package Maintainer:	${PACKAGERNAME} <${PACKAGERMAIL}>
-
-# Name:	${PKG_NAME}
-# Version:	${PKG_VERSION}
-# Release:	${PKG_RELEASE}
-EOF
-	[[ -n "$PKG_LICENSE" ]] && echo -e "# License:\t${PKG_LICENSE}" >> "$nhoid_file"
-	[[ "${NHOPKG_SRC_META}" = "yes" ]] && echo -e "# Metapackage:\tyes" >> "$nhoid_file"
-	if [[ -n "$PKG_GROUP" ]]; then
-		for grp in $PKG_GROUP; do
-			echo -e "# Group:\t${grp}" >> "$nhoid_file"
-		done
-	fi
-	local pkg_repo="${PKG_REPOSITORY:-extra}"
-	echo -e "# Repository:\t${pkg_repo}" >> "$nhoid_file"
-	[[ -n "$PKG_ARCH" ]] && echo -e "# Arch:\t${PKG_ARCH}" >> "$nhoid_file"
-	[[ -n "$PKG_URL" ]] && echo -e "# Url:\t${PKG_URL}" >> "$nhoid_file"
-	[[ -n "$PKG_DESCRIPTION" ]] && echo -e "# Description:\t${PKG_DESCRIPTION}" >> "$nhoid_file"
-	if [[ "${NHOPKG_SRC_META}" != "yes" ]]; then
-		echo -e "# Packageurl:\t${PKG_PACKAGEURL}" >> "$nhoid_file"
-		if [[ -n "$PKG_VCS_TYPE" ]]; then
-			echo -e "# Packageref:\t${PKG_PACKAGEREF}" >> "$nhoid_file"
-		else
-			local hash_type="${PKG_HASH_TYPE:-SHA256}"
-			if [[ -n "$PKG_HASH" ]]; then
-				echo -e "# ${hash_type}:\t${PKG_HASH}" >> "$nhoid_file"
-			else
-				echo -e "## ${hash_type}:\t<pendiente>" >> "$nhoid_file"
-			fi
-		fi
-	fi
-	[[ -n "$PKG_SPLIT" ]] && echo -e "# Splitpackage:\t${PKG_SPLIT}" >> "$nhoid_file"
-	[[ -n "$PKG_PROVIDES" ]] && echo -e "# Provides:\t${PKG_PROVIDES}" >> "$nhoid_file"
-	[[ -n "$PKG_REPLACES" ]] && echo -e "# Replaces:\t${PKG_REPLACES}" >> "$nhoid_file"
-	[[ -n "$PKG_CONFLICTS" ]] && echo -e "# Conflicts:\t${PKG_CONFLICTS}" >> "$nhoid_file"
-	echo >> "$nhoid_file"
-	if [[ "${NHOPKG_SRC_META}" = "yes" ]]; then
-		# Metapackages have no build/runtime source, so optional deps are omitted.
-		echo -e "## BuildDep:\t(add your build dependencies here)" >> "$nhoid_file"
-		echo -e "## Dep(post):\t(add your runtime dependencies)" >> "$nhoid_file"
-	else
-		echo -e "## BuildDep:\t(add your build dependencies here)" >> "$nhoid_file"
-		echo -e "## OptionalBuildDep:\t(add your optional build dependencies)" >> "$nhoid_file"
-		echo -e "## Dep(post):\t(add your runtime dependencies)" >> "$nhoid_file"
-		echo -e "## OptionalDep(post):\t(add your optional runtime dependencies)" >> "$nhoid_file"
-	fi
-	echo >> "$nhoid_file"
-}
-
-write_nhoid_placeholders() {
-	local nhoid_file="$1"
-	local meta="${2:-no}"
-	local IFS_bak="$IFS"
-	local -a splits=()
-
-	echo 'nbuild() {' >> "$nhoid_file"
-	echo '    noemptyfuncs' >> "$nhoid_file"
-	echo '}' >> "$nhoid_file"
-	echo >> "$nhoid_file"
-	echo 'ninstall() {' >> "$nhoid_file"
-	if [[ "$meta" = "yes" ]]; then
-		echo '    create_meta_readme' >> "$nhoid_file"
-	else
-		echo '    noemptyfuncs' >> "$nhoid_file"
-	fi
-	echo '}' >> "$nhoid_file"
-	echo >> "$nhoid_file"
-	echo 'npostinstall() {' >> "$nhoid_file"
-	echo '    noemptyfuncs' >> "$nhoid_file"
-	echo '}' >> "$nhoid_file"
-	echo >> "$nhoid_file"
-	echo 'npostremove() {' >> "$nhoid_file"
-	echo '    noemptyfuncs' >> "$nhoid_file"
-	echo '}' >> "$nhoid_file"
-
-	if [[ -n "$PKG_SPLIT" ]]; then
-		IFS=' ' read -ra splits <<< "$PKG_SPLIT"
-		for part in "${splits[@]}"; do
-			echo >> "$nhoid_file"
-			echo "ninstall_${part}() {" >> "$nhoid_file"
-			echo '    noemptyfuncs' >> "$nhoid_file"
-			echo '}' >> "$nhoid_file"
-			echo >> "$nhoid_file"
-			echo "npostinstall_${part}() {" >> "$nhoid_file"
-			echo '    noemptyfuncs' >> "$nhoid_file"
-			echo '}' >> "$nhoid_file"
-			echo >> "$nhoid_file"
-			echo "npostremove_${part}() {" >> "$nhoid_file"
-			echo '    noemptyfuncs' >> "$nhoid_file"
-			echo '}' >> "$nhoid_file"
-		done
-	fi
-	IFS="$IFS_bak"
 }
 
 #==============================================================================
@@ -523,8 +403,8 @@ cmd_validate() {
 	fi
 
 	# Header
-	if ! grep -q "^#%NHO-0.5" "$nhoid_file" 2>/dev/null; then
-		echog " *** Missing or invalid header: #%NHO-0.5" >&2
+	if ! grep -q "^#%NHO-${NHOID_VERSION}" "$nhoid_file" 2>/dev/null; then
+		echog " *** Missing or invalid header: #%NHO-${NHOID_VERSION}" >&2
 		((errors++))
 	fi
 

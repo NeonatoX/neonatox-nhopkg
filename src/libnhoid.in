@@ -1,0 +1,568 @@
+#!/bin/bash
+###############################################################################
+# nhoid format library for nhopkg and standalone tools
+#==============================================================================
+#	libnhoid v. @PACKAGE_VERSION@ @RELEASEDATE@
+#	<https://github.com/NeonatoX/neonatox-nhopkg>
+#
+#	Part of nhopkg package manager.
+#
+#	Copyright (C) 2009-@RELEASEDATE@  Carlos Sánchez <cargabsj175@gmail.com>
+#
+###############################################################################
+#
+# This library centralizes every operation on the nhoid format: reading and
+# validating an existing nhoid, and generating new source and binary nhoids.
+#
+# Version policy
+# --------------
+# NHOID_VERSION is the format version this nhopkg WRITES. It is 0.5 today and
+# stays the default so the tool keeps producing byte-compatible packages.
+#
+# NHOID_ACCEPTED_VERSIONS is the list of versions this nhopkg ACCEPTS when
+# READING a package. It defaults to just NHOID_VERSION, which is exactly the
+# historical behaviour (a package built by another format version is refused).
+# Reading an older or newer format is opt-in: add its version to the list, e.g.
+#   NHOID_ACCEPTED_VERSIONS="0.4 0.5"
+# Parsing still dispatches on the actual version, so a version listed here is
+# only readable once a parser for it exists (nhoid_parse_<version>).
+#
+# The version helpers below never call exit: they return status codes so they
+# can be used from tools that must not kill their process (nhopkg-repos).
+###############################################################################
+
+# Format version written by this nhopkg. Overridable from the environment.
+NHOID_VERSION="${NHOID_VERSION:-0.5}"
+
+# Format versions accepted when reading. Default: only the written version.
+NHOID_ACCEPTED_VERSIONS="${NHOID_ACCEPTED_VERSIONS:-${NHOID_VERSION}}"
+
+## nhoid_get_version(). Extracts the version from a nhoid header.
+# Usage: nhoid_get_version <nhoid_file>
+# Gives: the x.y marker on stdout and status 0; status 1 and no output when the
+# #%NHO- marker is missing.
+nhoid_get_version()
+{
+	local marker
+	marker=$(grep "^#%NHO-" "${1}" 2> /dev/null | sed -e 's@^#%NHO-@@' | head -n 1)
+	[[ -n "${marker}" ]] || return 1
+	echo "${marker}"
+}
+
+## nhoid_check_version(). Tells whether a nhoid version is accepted.
+# Usage: nhoid_check_version <version>
+# Gives: 0 if accepted, 1 if not accepted, 2 if there is no version (missing
+# marker). Never calls exit: the caller decides how to react.
+nhoid_check_version()
+{
+	local ver="${1}"
+	local accepted
+	[[ -n "${ver}" ]] || return 2
+	for accepted in ${NHOID_ACCEPTED_VERSIONS}; do
+		[[ "${ver}" == "${accepted}" ]] && return 0
+	done
+	return 1
+}
+
+## nhoid_parse(). Main parsing entry point, dispatching on the format version.
+# Usage: nhoid_parse <nhoid_file>
+# Gives: the same variables as the version-specific parser.
+# Status: 0 on success, 1 on a parse error, 2 when the marker is missing.
+# A new format only needs a nhoid_parse_<version>() function and a case branch.
+nhoid_parse()
+{
+	local file="${1}"
+	local ver
+	ver=$(nhoid_get_version "${file}") || return 2
+	case "${ver}" in
+		0.5) nhoid_parse_0_5 "${file}" ;;
+		# Future formats go here, e.g.:
+		# 0.6) nhoid_parse_0_6 "${file}" ;;
+		*)
+			echog " * Unsupported nhoid version: ${ver}" >&2
+			return 1
+			;;
+	esac
+}
+
+## nhoid_parse_0_5(). Parser for format 0.5.
+# Wraps get_nhoid_data() so the dispatcher stays independent of the
+# implementation and a future format can be added without touching it.
+nhoid_parse_0_5()
+{
+	get_nhoid_data "${1}"
+}
+
+#==============================================================================
+# Section: General functions for packages (main nhopkg and tools)
+#==============================================================================
+## Filled by get_nhoid_data(): split part -> its own description.
+# An associative array rather than "eval pkgdescription_${part}=...", so a part
+# holding anything but a letter, a digit or an underscore is still just a key.
+declare -A nhoid_description_by_part=()
+
+## nhoid_has_function(). Tells whether a nhoid defines a function.
+# Usage: nhoid_has_function <name> [nhoid_file]
+# Gives: exit status 0 if "name() {" is defined, 1 otherwise.
+# The name is compared literally. It reaches awk through the environment because
+# "awk -v" processes escape sequences and would corrupt names holding a backslash.
+nhoid_has_function()
+{
+	NH_FUNC_NAME="${1}" awk '
+		BEGIN { want = ENVIRON["NH_FUNC_NAME"] "() {" }
+		$0 == want { found = 1; exit }
+		END { exit found ? 0 : 1 }
+	' "${2}"
+}
+## nhoid_extract_function(). Extracts a function block from a nhoid under a new name.
+# Usage: nhoid_extract_function <old_name> <new_name> [nhoid_file]
+# Gives: the block on stdout, verbatim except for the header line.
+# Matching is literal, so only the header is rewritten and the body is never
+# touched: a body mentioning "foo_dev" must survive a "npostinstall_dev" block.
+nhoid_extract_function()
+{
+	NH_FUNC_FROM="${1}() {" NH_FUNC_TO="${2}() {" awk '
+		BEGIN { from = ENVIRON["NH_FUNC_FROM"]; to = ENVIRON["NH_FUNC_TO"] }
+		$0 == from { inside = 1; print to; next }
+		inside && $0 == "}" { inside = 0; print; next }
+		inside { print }
+	' "${3}"
+}
+## nhoid_copy_split_field(). Copies a "<Field>_<part><suffix>:" line as "<Field><suffix>:".
+# Usage: nhoid_copy_split_field <field> <suffix> <part> [nhoid_file]
+# Gives: one "# <field><suffix>:<value>" line per match, on stdout.
+# An empty part copies the base field as is, which is what the base package needs.
+# The part name is matched with index(), a literal comparison: a part holding a
+# regex metacharacter must not turn into a wildcard and pick a foreign field.
+# substr() keeps the original separator and value untouched.
+nhoid_copy_split_field()
+{
+	local field_key="# ${1}${2}:"
+	[[ -n "${3}" ]] && field_key="# ${1}_${3}${2}:"
+	NH_SPLIT_KEY="${field_key}" NH_SPLIT_OUT="# ${1}${2}:" awk '
+		BEGIN { key = ENVIRON["NH_SPLIT_KEY"]; out = ENVIRON["NH_SPLIT_OUT"] }
+		index($0, key) == 1 { print out substr($0, length(key) + 1) }
+	' "${4}"
+}
+## get_basic_data(). Get basic data from package and checks it.
+# Usage: get_basic_data package_info_file
+# Gives: pkgname, pkgversion and pkgrevision variables.
+get_basic_data()
+{
+	# Get basic package info.
+	pkgname=$(grep "# Name:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgversion=$(grep "# Version:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgrevision=$(grep "# Release:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgdescription=$(grep "^# Description:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	# Checks that are all fields.
+	if [[ -z "${pkgname}" ]] || [[ -z "${pkgversion}" ]] \
+	|| [[ -z "${pkgrevision}" ]] || [[ -z "${pkgdescription}" ]]; then
+		echog " * Failed to get package info." >&2
+		return 1
+	fi
+}
+## get_nhoid_data(). Get data from package and checks that is a correct package.
+# Usage: get_nhoid_data nhoid_file
+# Gives: nhoid (local), pkgowner, pkgname, pkgversion, pkgrevision, pkglicense, pkggroup, pkgurl, pkgdescription, pkgsha256, pkgarch and pkginstalledsize variables.
+get_nhoid_data()
+{
+	local nhoid
+	nhoid=$(grep "^#%NHO-" "${1}" 2> /dev/null | sed -e 's@^#%NHO-@@')
+	pkgowner=$(grep "^# Package Maintainer:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgname=$(grep "^# Name:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgversion=$(grep "^# Version:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgrevision=$(grep "^# Release:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkglicense=$(grep "^# License:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkggroup=$(grep "^# Group:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	# Get package repository (repository where the package will be hosted.)
+	pkgrepo=$(grep "^# Repository:" "${1}" 2>/dev/null | awk -F'\t' '{print $2}')
+	# Backward compatibility (If not present, assume it is "extra")
+	pkgrepo="${pkgrepo:-extra}"
+	pkgurl=$(grep "^# Url:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgdescription=$(grep "^# Description:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgsha256=$(grep -a "^# SHA256:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}' | awk '{print $1}')
+	pkgmd5=$(grep -a "^# MD5:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}' | awk '{print $1}')
+	pkgsha512=$(grep -a "^# SHA512:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}' | awk '{print $1}')
+	pkgbsum=$(grep -a "^# BSUM:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}' | awk '{print $1}')
+	pkgarch=$(grep "^# Arch:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgos=$(grep "^# OS:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkginstalledsize=$(grep "^# Installed-Size:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}' | awk '{print $1}')
+	# Metapackage marker (default: no)
+	pkgmetapackage=$(grep "^# Metapackage:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkgmetapackage="${pkgmetapackage:-no}"
+	# Source from URL (git or tarball)
+	pkgsrcurl=$(grep "^# Packageurl:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	pkggitref=$(grep "^# Packageref:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	# Set split variable
+	SPLITPACKAGE=$(grep "^# Splitpackage:" "${1}" 2> /dev/null | awk -F'\t' '{print $2}')
+	# If there are subpackages, look for specific descriptions
+	if [[ -n "$SPLITPACKAGE" ]]; then
+		for part in $SPLITPACKAGE; do
+			local part_desc=$(nhoid_copy_split_field "Description" "" "${part}" "$1" | head -n 1)
+		# Drop the "# Description:" header and the separator, keeping only the value.
+			part_desc="${part_desc#\# Description:}"
+			part_desc="${part_desc#"${part_desc%%[![:space:]]*}"}"
+	# If you don't have a specific description, use the general + note
+			if [[ -z "$part_desc" ]]; then
+				part_desc="${pkgdescription} (${part} files.)"
+			fi
+	# Stashed in an associative array, keyed by the part name. The old code
+		# did "eval pkgdescription_${part}=...", which ran the part as shell
+		# and only worked for names that are valid identifiers, so a part
+		# holding a '.' or a '+' either failed or was executed.
+			nhoid_description_by_part["${part}"]="${part_desc}"
+		done
+	fi
+	# Checks that is a correct package and that its format is accepted.
+	local nhoid_rc
+	nhoid_check_version "${nhoid}"
+	nhoid_rc=$?
+	if [[ ${nhoid_rc} -eq 2 ]]; then
+		echog " * The selected package is not valid." >&2
+		# Clean and exits with error.
+		cleanup_tmp_dir
+		exit 1
+	elif [[ ${nhoid_rc} -ne 0 ]]; then
+		# The format is not in NHOID_ACCEPTED_VERSIONS. Keep the historical
+		# wording, which the translations in po/ and the tests rely on.
+		if [[ "${nhoid}" > "${NHOID_VERSION}" ]]; then
+			echog "The selected package is created in newer version of Nhopkg."
+			echog "Nhopkg is on development and can't use packages of other versions. We working on this."
+		elif [[ "${nhoid}" < "${NHOID_VERSION}" ]]; then
+			echog "The selected package is created in older version of Nhopkg."
+			echog "Nhopkg is on development and can't use packages of other versions. We working on this."
+		else
+			echogn "The selected package is created in other version of Nhopkg:"
+			echo " ${nhoid}."
+			echog "Nhopkg is on development and can't use packages of other versions. We working on this."
+		fi
+		# Clean and exits with error.
+		cleanup_tmp_dir
+		exit 1
+	fi
+	source "${1}" 2> /dev/null
+	check_if_ok " * Unable to get data from package."
+}
+
+## build_nhoid_to_bin(). Create a new nhoid file for binary packages from nhoid for source packages.
+# Usage: build_nhoid_to_bin (without arguments)
+# This function is coupled to the nhopkg build: it reads the build globals
+# NHOPKG_TMPDIR, NHOPKG_PACKAGING, NHOPKG_TARGET_ARCH, BUILD_ARCH,
+# PACKAGE_OS, PACKAGE_SIZE, BUILD_TIME, BUILD_DATE, BUILD_HOST,
+# PACKAGESHA256, PKG_DISPLAY_NAME and pkgdescription, and it calls
+# get_package_display_name() from the nhopkg script. It is therefore sourced
+# into nhopkg only; libnhoid still loads without it.
+build_nhoid_to_bin()
+{
+	local part="$1"  # Parameter for subpackages. If there is no part, we use the main package
+	if [[ -z "${part}" ]]; then
+		part=""
+	fi
+	get_package_display_name "$part"
+	
+	# Touch new nhoid.
+	touch "${NHOPKG_TMPDIR}/nhoid"
+	grep "^#%NHO-${NHOID_VERSION}" "${NHOPKG_TMPDIR}/.nhoid" > "${NHOPKG_TMPDIR}/nhoid"
+	grep '^# Package Maintainer:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	echo >> "${NHOPKG_TMPDIR}/nhoid"
+	# Multilib name if it is
+	echo -e "# Name:\t${PKG_DISPLAY_NAME}" >> "${NHOPKG_TMPDIR}/nhoid"
+	grep '^# Version:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	grep '^# Release:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	# Per-split License_<part>, otherwise the base one. Unlike Group or
+	# Repository, License is not optional: a split with no license of its own
+	# inherits the package's rather than ending up with no license at all.
+	local split_license=""
+	[ -n "${part}" ] && split_license=$(nhoid_copy_split_field "License" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" 2> /dev/null | head -n 1)
+	if [ -n "${split_license}" ]; then
+		printf '%s\n' "${split_license}" >> "${NHOPKG_TMPDIR}/nhoid"
+	else
+		grep '^# License:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	fi
+	grep '^# Metapackage:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	# lib32- prefix for lib32 packages with defined groups, also correct groups according to the split package in the binary nhoid
+	if [ "$part" = "lib32" ] && grep -q '^# Group:' "${NHOPKG_TMPDIR}/.nhoid"; then
+		grpval=$(grep '^# Group:' "${NHOPKG_TMPDIR}/.nhoid" | sed 's/^# Group:\t//')
+		[ -n "$grpval" ] && printf "# Group:\tlib32-%s\n" "$grpval" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	elif [ -n "$part" ] && [ "$part" != "lib32" ]; then
+		nhoid_copy_split_field "Group" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	else
+		grep '^# Group:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	fi
+	# Force "multilib" as repo in lib32 packages
+	if [ "$part" = "lib32" ]; then
+	echo -e "# Repository:\tmultilib" >> "${NHOPKG_TMPDIR}/nhoid"
+# Allow set repositories on split packages, default to extra
+	elif [ -n "$part" ] && [ "$part" != "lib32" ]; then
+	# Repository_<part> if there is one, extra otherwise. Note the default is
+	# a literal, not the base package's repository: a split that does not ask
+	# for a repository goes to extra, it does not inherit one. The old code
+	# wrote "|| echo -e '# Repository:\textra'" after a pipeline, which never
+	# fired: without pipefail a pipeline returns its last command's status and
+	# sed exits 0 even when grep matched nothing. A split with no
+	# Repository_<part> was therefore published with no Repository field at all.
+		local split_repo=""
+		split_repo=$(nhoid_copy_split_field "Repository" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" 2> /dev/null | head -n 1)
+		if [ -n "${split_repo}" ]; then
+			printf '%s\n' "${split_repo}" >> "${NHOPKG_TMPDIR}/nhoid"
+		else
+			echo -e "# Repository:\textra" >> "${NHOPKG_TMPDIR}/nhoid"
+		fi
+	else
+	# Copy the Repository field if it exists
+	grep '^# Repository:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	fi
+	# Add new arch.
+	# Determine architecture correctly based on source/type package
+	original_arch=$(grep "^# Arch:" "${NHOPKG_TMPDIR}/.nhoid" 2>/dev/null | awk -F'\t' '{print $2}' | tr -d '[:space:]')
+	if [[ "$part" == "doc" || "$part" == "docs" ]]; then
+		final_arch="any"
+	elif [[ -n "${original_arch}" ]] && ([[ "${original_arch}" == "noarch" ]] || [[ "${original_arch}" == "all" ]] || [[ "${original_arch}" == "any" ]]); then
+		final_arch="${original_arch}"
+	elif [[ "${NHOPKG_PACKAGING}" = "yes" && -n "${NHOPKG_TARGET_ARCH}" ]]; then
+		# NHOPKG_TARGET_ARCH (or --arch, only valid in packaging mode) overrides
+		# the host arch from uname -m for the binary metadata.
+		final_arch="${NHOPKG_TARGET_ARCH}"
+	else
+		final_arch="${BUILD_ARCH}"
+	fi
+	echo -e "# Arch:\t${final_arch}" >> "${NHOPKG_TMPDIR}/nhoid"
+	echo -e "# OS:\t${PACKAGE_OS}" >> "${NHOPKG_TMPDIR}/nhoid"
+	echo -e "# Installed-Size:\t${PACKAGE_SIZE} KB" >> "${NHOPKG_TMPDIR}/nhoid"
+	echo -e "# Build-Duration:\t${BUILD_TIME} min" >> "${NHOPKG_TMPDIR}/nhoid"
+	echo -e "# Build-Date:\t${BUILD_DATE}" >> "${NHOPKG_TMPDIR}/nhoid"
+	echo -e "# Build-Host:\t${BUILD_HOST}" >> "${NHOPKG_TMPDIR}/nhoid"
+	grep '^# Url:' "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	# Use specific subpackage description if it exists, otherwise use generic + note
+	if [[ -n "${part}" ]]; then
+	# The per-part description stashed by get_nhoid_data(), looked up by name
+		# instead of through an eval.
+		local specific_desc="${nhoid_description_by_part[${part}]:-}"
+			if [[ -n "${specific_desc}" ]]; then
+				echo -e "# Description:\t${specific_desc}" >> "${NHOPKG_TMPDIR}/nhoid"
+			else
+				echo -e "# Description:\t${pkgdescription} (${part} files.)" >> "${NHOPKG_TMPDIR}/nhoid"
+			fi
+		else
+	# Main package: use base description
+			echo -e "# Description:\t${pkgdescription}" >> "${NHOPKG_TMPDIR}/nhoid"
+	fi
+	# Add new SHA256
+	echo -e "# SHA256:\t${PACKAGESHA256}" >> "${NHOPKG_TMPDIR}/nhoid"
+	# Add Provides and Conflicts (support split packages)
+	if [[ -n "${part}" ]]; then
+		# Subpackage: look for Replaces_$part, Provides_$part and Conflicts_$part
+		echo >> "${NHOPKG_TMPDIR}/nhoid"
+		nhoid_copy_split_field "Replaces" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+		nhoid_copy_split_field "Provides" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+		nhoid_copy_split_field "Conflicts" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	else
+		# Main package: use base Replaces, Provides and Conflicts
+		echo >> "${NHOPKG_TMPDIR}/nhoid"
+		grep -h "^# Replaces:" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+		grep -h "^# Provides:" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+		grep -h "^# Conflicts:" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	fi
+	echo >> "${NHOPKG_TMPDIR}/nhoid"
+	
+	# Add Backup (support split packages)  
+	if [[ -n "${part}" ]]; then  
+		# Subpackage: look for Backup_$part
+		nhoid_copy_split_field "Backup" "" "${part}" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	else
+		# Main package: use base Backup
+		grep -h "^# Backup:" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid" 2>/dev/null || true
+	fi
+
+	echo >> "${NHOPKG_TMPDIR}/nhoid"
+	# Add dependencies.
+	# === Add dependencies: one line per Dep(post):, preserving both fields ===
+	# Process required dependencies: one line per dependency
+	while IFS= read -r dep_data; do
+		dep_data="${dep_data#\# Dep(post):}"
+		dep_data="${dep_data#"${dep_data%%[![:space:]]*}"}"
+		if [[ -n "${dep_data}" ]]; then
+			echo -e "# Dep(post):\t${dep_data}" >> "${NHOPKG_TMPDIR}/nhoid"
+		fi
+	done < <(nhoid_copy_split_field "Dep" "(post)" "${part}" "${NHOPKG_TMPDIR}/.nhoid")
+	# Process optional dependencies: one line per dependency
+	while IFS= read -r opt_dep_data; do
+		opt_dep_data="${opt_dep_data#\# OptionalDep(post):}"
+		opt_dep_data="${opt_dep_data#"${opt_dep_data%%[![:space:]]*}"}"
+		if [[ -n "${opt_dep_data}" ]]; then
+			echo -e "# OptionalDep(post):\t${opt_dep_data}" >> "${NHOPKG_TMPDIR}/nhoid"
+		fi
+	done < <(nhoid_copy_split_field "OptionalDep" "(post)" "${part}" "${NHOPKG_TMPDIR}/.nhoid")
+	
+   	# Add npostinstall() and npostremove() to nhoid.
+	echo >> "${NHOPKG_TMPDIR}/nhoid"
+	
+	# Add npostinstall() or npostinstall_part() to nhoid, with fallback
+# Determine names for install and remove
+INSTALL_GENERIC="npostinstall"
+REMOVE_GENERIC="npostremove"
+INSTALL_SPECIFIC="npostinstall${part:+_}${part}"
+REMOVE_SPECIFIC="npostremove${part:+_}${part}"
+
+# === npostinstall logic for splitpackages ===
+if nhoid_has_function "${INSTALL_SPECIFIC}" "${NHOPKG_TMPDIR}/.nhoid"; then
+	nhoid_extract_function "${INSTALL_SPECIFIC}" "npostinstall" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	echogn "\t** Using for post-install: " && echo "${INSTALL_SPECIFIC}()"
+elif nhoid_has_function "${INSTALL_GENERIC}" "${NHOPKG_TMPDIR}/.nhoid"; then
+	nhoid_extract_function "${INSTALL_GENERIC}" "npostinstall" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	echogn "\t** Using as fallback for post-install: " && echo "${INSTALL_GENERIC}()"
+else
+	echo 'npostinstall() {' >> "${NHOPKG_TMPDIR}/nhoid"
+	echo '	noemptyfuncs' >> "${NHOPKG_TMPDIR}/nhoid"
+	echo '}' >> "${NHOPKG_TMPDIR}/nhoid"
+	echog "Warning: No ${INSTALL_SPECIFIC}() or npostinstall() found. Using placeholder."
+fi
+
+# === npostremove logic  for splitpackages ===
+if nhoid_has_function "${REMOVE_SPECIFIC}" "${NHOPKG_TMPDIR}/.nhoid"; then
+	nhoid_extract_function "${REMOVE_SPECIFIC}" "npostremove" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	echogn "\t** Using for post-remove: " && echo "${REMOVE_SPECIFIC}()"
+elif nhoid_has_function "${REMOVE_GENERIC}" "${NHOPKG_TMPDIR}/.nhoid"; then
+	nhoid_extract_function "${REMOVE_GENERIC}" "npostremove" "${NHOPKG_TMPDIR}/.nhoid" >> "${NHOPKG_TMPDIR}/nhoid"
+	echogn "\t** Using as fallback for post-remove: " && echo "${REMOVE_GENERIC}()"
+else
+	echo 'npostremove() {' >> "${NHOPKG_TMPDIR}/nhoid"
+	echo '	noemptyfuncs' >> "${NHOPKG_TMPDIR}/nhoid"
+	echo '}' >> "${NHOPKG_TMPDIR}/nhoid"
+	echog "Warning: No ${REMOVE_SPECIFIC}() or npostremove() found. Using placeholder."
+fi
+}
+
+#==============================================================================
+# Section: nhoid generation helpers
+#==============================================================================
+## get_checksum(). Computes the checksum of a file with the requested algorithm.
+# Usage: get_checksum <type> <file>
+get_checksum() {
+	local type="$1"
+	local file="$2"
+
+	case "$type" in
+		MD5)    md5sum "$file" ;;
+		SHA256) sha256sum "$file" ;;
+		SHA512) sha512sum "$file" ;;
+		BSUM)   b2sum "$file" ;;
+	esac
+}
+
+## normalize_hash_type(). Maps a user-supplied hash name to its canonical form.
+# Usage: normalize_hash_type [type]
+normalize_hash_type() {
+	local type="${1:-sha256}"
+	type=$(echo "$type" | tr '[:upper:]' '[:lower:]')
+	case "$type" in
+		md5)         echo "MD5" ;;
+		sha256)      echo "SHA256" ;;
+		sha512)      echo "SHA512" ;;
+		bsum|b2sum)  echo "BSUM" ;;
+		*)           echo "SHA256" ;;
+	esac
+}
+
+## write_nhoid_header(). Writes the header and metadata of a new source nhoid.
+# Usage: write_nhoid_header <nhoid_file>
+write_nhoid_header() {
+	local nhoid_file="$1"
+	cat > "$nhoid_file" <<EOF
+#%NHO-${NHOID_VERSION}
+# Package Maintainer:	${PACKAGERNAME} <${PACKAGERMAIL}>
+
+# Name:	${PKG_NAME}
+# Version:	${PKG_VERSION}
+# Release:	${PKG_RELEASE}
+EOF
+	[[ -n "$PKG_LICENSE" ]] && echo -e "# License:\t${PKG_LICENSE}" >> "$nhoid_file"
+	[[ "${NHOPKG_SRC_META}" = "yes" ]] && echo -e "# Metapackage:\tyes" >> "$nhoid_file"
+	if [[ -n "$PKG_GROUP" ]]; then
+		for grp in $PKG_GROUP; do
+			echo -e "# Group:\t${grp}" >> "$nhoid_file"
+		done
+	fi
+	local pkg_repo="${PKG_REPOSITORY:-extra}"
+	echo -e "# Repository:\t${pkg_repo}" >> "$nhoid_file"
+	[[ -n "$PKG_ARCH" ]] && echo -e "# Arch:\t${PKG_ARCH}" >> "$nhoid_file"
+	[[ -n "$PKG_URL" ]] && echo -e "# Url:\t${PKG_URL}" >> "$nhoid_file"
+	[[ -n "$PKG_DESCRIPTION" ]] && echo -e "# Description:\t${PKG_DESCRIPTION}" >> "$nhoid_file"
+	if [[ "${NHOPKG_SRC_META}" != "yes" ]]; then
+		echo -e "# Packageurl:\t${PKG_PACKAGEURL}" >> "$nhoid_file"
+		if [[ -n "$PKG_VCS_TYPE" ]]; then
+			echo -e "# Packageref:\t${PKG_PACKAGEREF}" >> "$nhoid_file"
+		else
+			local hash_type="${PKG_HASH_TYPE:-SHA256}"
+			if [[ -n "$PKG_HASH" ]]; then
+				echo -e "# ${hash_type}:\t${PKG_HASH}" >> "$nhoid_file"
+			else
+				echo -e "## ${hash_type}:\t<pendiente>" >> "$nhoid_file"
+			fi
+		fi
+	fi
+	[[ -n "$PKG_SPLIT" ]] && echo -e "# Splitpackage:\t${PKG_SPLIT}" >> "$nhoid_file"
+	[[ -n "$PKG_PROVIDES" ]] && echo -e "# Provides:\t${PKG_PROVIDES}" >> "$nhoid_file"
+	[[ -n "$PKG_REPLACES" ]] && echo -e "# Replaces:\t${PKG_REPLACES}" >> "$nhoid_file"
+	[[ -n "$PKG_CONFLICTS" ]] && echo -e "# Conflicts:\t${PKG_CONFLICTS}" >> "$nhoid_file"
+	echo >> "$nhoid_file"
+	if [[ "${NHOPKG_SRC_META}" = "yes" ]]; then
+		# Metapackages have no build/runtime source, so optional deps are omitted.
+		echo -e "## BuildDep:\t(add your build dependencies here)" >> "$nhoid_file"
+		echo -e "## Dep(post):\t(add your runtime dependencies)" >> "$nhoid_file"
+	else
+		echo -e "## BuildDep:\t(add your build dependencies here)" >> "$nhoid_file"
+		echo -e "## OptionalBuildDep:\t(add your optional build dependencies)" >> "$nhoid_file"
+		echo -e "## Dep(post):\t(add your runtime dependencies)" >> "$nhoid_file"
+		echo -e "## OptionalDep(post):\t(add your optional runtime dependencies)" >> "$nhoid_file"
+	fi
+	echo >> "$nhoid_file"
+}
+
+## write_nhoid_placeholders(). Writes empty build/install/remove functions.
+# Usage: write_nhoid_placeholders <nhoid_file> [meta]
+write_nhoid_placeholders() {
+	local nhoid_file="$1"
+	local meta="${2:-no}"
+	local IFS_bak="$IFS"
+	local -a splits=()
+
+	echo 'nbuild() {' >> "$nhoid_file"
+	echo '    noemptyfuncs' >> "$nhoid_file"
+	echo '}' >> "$nhoid_file"
+	echo >> "$nhoid_file"
+	echo 'ninstall() {' >> "$nhoid_file"
+	if [[ "$meta" = "yes" ]]; then
+		echo '    create_meta_readme' >> "$nhoid_file"
+	else
+		echo '    noemptyfuncs' >> "$nhoid_file"
+	fi
+	echo '}' >> "$nhoid_file"
+	echo >> "$nhoid_file"
+	echo 'npostinstall() {' >> "$nhoid_file"
+	echo '    noemptyfuncs' >> "$nhoid_file"
+	echo '}' >> "$nhoid_file"
+	echo >> "$nhoid_file"
+	echo 'npostremove() {' >> "$nhoid_file"
+	echo '    noemptyfuncs' >> "$nhoid_file"
+	echo '}' >> "$nhoid_file"
+
+	if [[ -n "$PKG_SPLIT" ]]; then
+		IFS=' ' read -ra splits <<< "$PKG_SPLIT"
+		for part in "${splits[@]}"; do
+			echo >> "$nhoid_file"
+			echo "ninstall_${part}() {" >> "$nhoid_file"
+			echo '    noemptyfuncs' >> "$nhoid_file"
+			echo '}' >> "$nhoid_file"
+			echo >> "$nhoid_file"
+			echo "npostinstall_${part}() {" >> "$nhoid_file"
+			echo '    noemptyfuncs' >> "$nhoid_file"
+			echo '}' >> "$nhoid_file"
+			echo >> "$nhoid_file"
+			echo "npostremove_${part}() {" >> "$nhoid_file"
+			echo '    noemptyfuncs' >> "$nhoid_file"
+			echo '}' >> "$nhoid_file"
+		done
+	fi
+	IFS="$IFS_bak"
+}

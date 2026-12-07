@@ -34,8 +34,9 @@ mkdir -p "${TOOLDIR}"
 
 TOOL_SRC="${BUILDDIR}/src/nhopkg"
 LIB_SRC="${BUILDDIR}/src/libnhopkg"
+NHOID_SRC="${BUILDDIR}/src/libnhoid"
 SRC_TOOL="${BUILDDIR}/src/nhopkg-src"
-for f in "${TOOL_SRC}" "${LIB_SRC}" "${SRC_TOOL}"; do
+for f in "${TOOL_SRC}" "${LIB_SRC}" "${NHOID_SRC}" "${SRC_TOOL}"; do
 	[[ -f "${f}" ]] || die "not found: ${f} (run meson setup first)"
 done
 
@@ -72,12 +73,12 @@ repo_block() { # <file>
 	' "$1"
 }
 
-[[ -n "$(nhoid_helpers "${LIB_SRC}")" ]] ||
-	die "the nhoid helpers were not found in ${LIB_SRC}. If they moved,
+[[ -n "$(nhoid_helpers "${NHOID_SRC}")" ]] ||
+	die "the nhoid helpers were not found in ${NHOID_SRC}. If they moved,
     update nhoid_helpers() here, otherwise nothing below is testing anything."
-HOOKS="$(hook_block "${TOOL_SRC}")"
+HOOKS="$(hook_block "${NHOID_SRC}")"
 [[ -n "${HOOKS}" ]] ||
-	die "the split hook block was not found in ${TOOL_SRC}. If it moved,
+	die "the split hook block was not found in ${NHOID_SRC}. If it moved,
     update hook_block() here, otherwise nothing below is testing anything."
 
 # ---------------------------------------------------------------------------
@@ -180,7 +181,7 @@ hook_run() { # <part> <block>
 	RESULTS="${SB}/nhoid"
 	(
 		# shellcheck disable=SC1090
-		eval "$(nhoid_helpers "${LIB_SRC}")"
+		eval "$(nhoid_helpers "${NHOID_SRC}")"
 		echog() { printf '%s\n' "$*"; }
 		echogn() { printf '%s' "$*"; }
 		NHOPKG_TMPDIR="${SB}"
@@ -203,7 +204,7 @@ repo_run() { # <part> <block>
 	REPO_OUT="${SB}/nhoid"
 	(
 		# shellcheck disable=SC1090
-		eval "$(nhoid_helpers "${LIB_SRC}")"
+		eval "$(nhoid_helpers "${NHOID_SRC}")"
 		NHOPKG_TMPDIR="${SB}"
 		part="${part}"
 		eval "${block}"
@@ -216,7 +217,7 @@ field_run() { # <field> <suffix> <part>
 	make_nhoid "${SB}" dev
 	(
 		# shellcheck disable=SC1090
-		eval "$(nhoid_helpers "${LIB_SRC}")"
+		eval "$(nhoid_helpers "${NHOID_SRC}")"
 		nhoid_copy_split_field "$1" "$2" "$3" "${SB}/.nhoid"
 	)
 }
@@ -254,7 +255,7 @@ cp "${WORK}/odd.txt" "${SB}/.nhoid"
 	REMOVE_SPECIFIC="npostremove_odd"
 	echog() { printf '%s\n' "$*"; }
 	echogn() { printf '%s' "$*"; }
-	eval "$(nhoid_helpers "${LIB_SRC}")"
+	eval "$(nhoid_helpers "${NHOID_SRC}")"
 	eval "${HOOKS}"
 ) >/dev/null 2>&1
 assert_file_contains "${SB}/nhoid" "awk '{print \$1}' f" "an inner brace does not cut the block short"
@@ -322,7 +323,7 @@ EOF
 split_desc() { # <part>
 	(
 		# shellcheck disable=SC1090
-		eval "$(nhoid_helpers "${LIB_SRC}")"
+		eval "$(nhoid_helpers "${NHOID_SRC}")"
 		declare -A nhoid_description_by_part=()
 		local part_desc
 		part_desc=$(nhoid_copy_split_field "Description" "" "${1}" "${SB}/.nhoid" | head -n 1)
@@ -339,13 +340,13 @@ assert_eq "the dotted one" "$(split_desc foo.bar)" \
 	"a dotted part takes its own description instead of '.bar'"
 assert_eq "base description (dev files.)" "$(split_desc dev)" \
 	"a part with no description of its own gets the base one"
-assert_eq "0" "$(cat "${TOOL_SRC}" "${LIB_SRC}" | grep -Ec '^[[:space:]]*eval .*pkgdescription_')" \
+assert_eq "0" "$(cat "${TOOL_SRC}" "${LIB_SRC}" "${NHOID_SRC}" | grep -Ec '^[[:space:]]*eval .*pkgdescription_')" \
 	"nothing builds a description variable with eval any more"
 
 head1 "the part name is no longer interpolated into a pattern"
-leftovers=$(grep -c 'grep .*"[^"]*\${part}' "${TOOL_SRC}" 2>/dev/null || true)
-assert_eq "0" "${leftovers:-0}" "src/nhopkg.in no longer greps with a raw \${part}"
-stray=$(grep -c 'sed "s|_${part}||g"' "${TOOL_SRC}" 2>/dev/null || true)
+leftovers=$(cat "${TOOL_SRC}" "${NHOID_SRC}" | grep -c 'grep .*"[^"]*\${part}' 2>/dev/null || true)
+assert_eq "0" "${leftovers:-0}" "neither src/nhopkg.in nor src/libnhoid.in greps with a raw \${part}"
+stray=$(cat "${TOOL_SRC}" "${NHOID_SRC}" | grep -c 'sed "s|_${part}||g"' 2>/dev/null || true)
 assert_eq "0" "${stray:-0}" "the header-rewriting sed is gone"
 
 # ---------------------------------------------------------------------------
@@ -353,7 +354,8 @@ assert_eq "0" "${stray:-0}" "the header-rewriting sed is gone"
 # ---------------------------------------------------------------------------
 
 validate() { # <nhoid> : stdout+stderr of nhopkg-src --validate
-	NHOPKG_LIB="${LIB_SRC}" bash "${SRC_TOOL}" --validate "$1" 2>&1
+	NHOPKG_LIB="${LIB_SRC}" NHOPKG_NHOID_LIB="${NHOID_SRC}" \
+		bash "${SRC_TOOL}" --validate "$1" 2>&1
 }
 
 good_nhoid() { # <dir> <split list>
@@ -428,7 +430,7 @@ head1 "a split takes its own license, or inherits the package's"
 license_of() { # <part>
 	(
 		# shellcheck disable=SC1090
-		eval "$(nhoid_helpers "${LIB_SRC}")"
+		eval "$(nhoid_helpers "${NHOID_SRC}")"
 		local split_license=""
 		split_license=$(nhoid_copy_split_field "License" "" "${1}" "${SB}/.nhoid" 2> /dev/null | head -n 1)
 		if [ -n "${split_license}" ]; then
@@ -461,9 +463,9 @@ assert_eq "# License:	X11" "$(license_of 'foo.bar')" \
 # ---------------------------------------------------------------------------
 
 head1 "a split lands in the repository it asks for, or in extra"
-REPOS="$(repo_block "${TOOL_SRC}")"
+REPOS="$(repo_block "${NHOID_SRC}")"
 [[ -n "${REPOS}" ]] ||
-	die "the Repository block was not found in ${TOOL_SRC}. If it moved,
+	die "the Repository block was not found in ${NHOID_SRC}. If it moved,
     update repo_block() here, otherwise nothing below is testing anything."
 
 repo_run docs "${REPOS}"
@@ -552,8 +554,8 @@ assert_eq "3" "$(grep -c 'Missing function: ninstall_part' <<<"${OUT}")" \
 
 head1 "mutants"
 
-MUT="${TOOLDIR}/nhopkg-mutant"
-cp "${TOOL_SRC}" "${MUT}"
+MUT="${TOOLDIR}/libnhoid-mutant"
+cp "${NHOID_SRC}" "${MUT}"
 apply_mutant_to "${MUT}" pre-split-hook-mangling
 [[ "$(hook_block "${MUT}")" == "${HOOKS}" ]] &&
 	bad "the mutant did not change the hook block" ||
