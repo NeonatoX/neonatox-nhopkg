@@ -183,9 +183,10 @@ nhopkg_toolchain_check_arch()
 nhopkg_toolchain_detect()
 {
 	# Detection is deterministic for the whole run: reuse the first result.
+	# A missing cross toolchain already fails hard on the first call, so any
+	# cached state that reaches here is a successful (native or cross) result.
 	if [[ "${NHOPKG_TOOLCHAIN_DETECTED}" = "yes" ]]; then
-		[[ "${NHOPKG_TOOLCHAIN_CROSS}" = "yes" ]]
-		return $?
+		return 0
 	fi
 	NHOPKG_TOOLCHAIN_DETECTED="yes"
 
