@@ -31,6 +31,7 @@ Logs of the tool's own output are written to `builddir/tests-tmp/logs/`.
 | `check-build-capture.sh` | What a recipe installs has to reach the package: the marker, the `find` predicate, the filters that drop build-tree paths, and a whole `.nho` for the base package and for a split. |
 | `check-splits-scale.sh` | Split packages: a hook body has to survive, and a per-part field has to be found literally. |
 | `check-split-git-clone.sh` | Split packages from a git source: N parts must clone once, not N times. |
+| `check-nhoget-git-fallback.sh` | `nhoget` Git source fallback: forge archive mapping and `GIT_TARBALL=yes|auto|no`. |
 | `check-split-source-reuse.sh` | Split packages from a tarball: N parts must not decompress it once each. |
 | `check-split-installed-check.sh` | A split built again must be checked for an installed copy before compiling/installing it. |
 | `check-installed-size.sh` | `Installed-Size` must count each installed path once, however often the list names it. |
@@ -382,6 +383,33 @@ to compare byte for byte: the same `.nho` comes out either way, only the number
 of clones differs. What is asserted is the invariant that makes the fix
 possible -- a clone that survives to the next part.
 
+## What `check-nhoget-git-fallback.sh` covers
+
+git is not always installed on a minimal live system and it is not always
+healthy. `nhoget` (and every caller of `nhoget_vcs git`, such as `nhopkg-src`)
+now maps a supported forge to its source archive and can use it instead:
+
+- **The mapping is the one `fake-git` used, with fixes.** GitHub, GitLab and
+  Codeberg map to their archive URLs; an empty ref asks for `HEAD` (the
+  repository's default branch) instead of guessing `master`, and GitHub accepts
+  `archive/<ref>.tar.gz` for both branches and tags. The `git+` prefix and a
+  trailing `.git` are tolerated, and an unsupported forge or the SSH form fails
+  with the original error instead of a silent empty download.
+- **`GIT_TARBALL=yes` never runs git.** The archive is fetched directly.
+- **`GIT_TARBALL=auto` is the default.** With git missing it falls back; with
+  git failing it retries `NHOGET_GIT_RETRIES` times (default `NHOGET_RETRIES`)
+  and then falls back.
+- **`GIT_TARBALL=no` keeps a failure a failure.** Missing or failing git is
+  reported, and no archive is fetched.
+- **The archive really lands.** It is unpacked with the same strip-components
+  rule `fake-git` used, and a minimal `.git` is written so tools that probe for
+  a repository keep working.
+
+The URL mapping and the mode decisions need no network: the forge URLs are
+checked directly, and the tarball is a local fixture served through a stubbed
+`nhoget_url`. `nhoget_vcs_git_tarball()` and `nhoget_fetch_tarball()` are the
+real ones.
+
 ## What `check-split-source-reuse.sh` covers
 
 - **A tree with the source in it is kept.** `fetch_tarball_source()` returns
@@ -589,7 +617,10 @@ against a stale binary reports a working fix as a broken one. `ensure_build` in
   that remote filename from the `# OS:`/`# Arch:` fields in the index
   (`libnhopkg_udepsys.in:674`). The `repo/<repo>/packages/` directory the
   client uses holds the *unpacked* index, the plain nhoid files, not payloads.
-- **`nhouser`, `nhopicker`, `nhoget`** and the overlay tool: no tests yet.
+- **`nhouser`, `nhopicker`** and the overlay tool: no tests yet. `nhoget` is
+  covered only for the Git source fallback and its archive URL mapping
+  (`check-nhoget-git-fallback.sh`); downloads, resume and the other backends
+  have no dedicated test.
 - **The client's build and install path**, beyond the packaging step of
   `check-package-compress.sh`, the capture of `check-build-capture.sh`, the split
   hooks of `check-splits-scale.sh`, the clone destination of

@@ -133,6 +133,24 @@ NHOGET_RESUME=yes
 # Example: NHOGET_USER_AGENT="Nhopkg/1.0"
 NHOGET_USER_AGENT="Nhopkg/1.0"
 
+# Git source fallback for `nhoget clone/fetch` and `nhopkg-src`.
+#   yes  = never run git: fetch the platform source archive directly
+#          (GitHub, GitLab, Codeberg)
+#   auto = try git first; if git is not installed, fails, or stops responding,
+#          fetch the source archive instead (default)
+#   no   = git only; never fall back to an archive
+# Kept overridable from the environment: GIT_TARBALL=yes nhoget clone ...
+GIT_TARBALL="${GIT_TARBALL:-auto}"
+
+# Number of git clone attempts before the archive fallback.
+# Default: NHOGET_RETRIES (uncomment to set it independently).
+# NHOGET_GIT_RETRIES=3
+
+# Hard cap in seconds for a single git clone attempt, so a server that stops
+# responding cannot hang the build and the archive fallback can run.
+# 0 disables the cap.
+NHOGET_GIT_TIMEOUT="${NHOGET_GIT_TIMEOUT:-300}"
+
 # Maximum number of simultaneous binary (.nho) downloads when installing the
 # full dependency graph. 1 = sequential (exact previous behavior).
 NHOPKG_DOWNLOAD_JOBS=4

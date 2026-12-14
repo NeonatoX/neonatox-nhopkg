@@ -242,39 +242,108 @@ nhoget_vcs_git() {
 	local url="$1"
 	local dest="$2"
 	local ref="$3"
+	local tarball_mode="${GIT_TARBALL:-auto}"
+	local retries="${NHOGET_GIT_RETRIES:-${NHOGET_RETRIES:-3}}"
+	local git_timeout="${NHOGET_GIT_TIMEOUT:-300}"
+	local attempt=0
+	local cloned="no"
+	local start_dir="$PWD"
 
-	nhoget_msg info "Cloning Git repository: $url"
-	[[ -n "$ref" ]] && nhoget_msg info "  Reference: $ref"
+	# GIT_TARBALL is meant to be set from the environment or nhopkg.conf. An
+	# unknown value is treated as "auto" instead of silently disabling the
+	# fallback, which is the safe default.
+	case "$tarball_mode" in
+		yes|YES|true|TRUE|1)	tarball_mode="yes" ;;
+		no|NO|false|FALSE|0)	tarball_mode="no" ;;
+		*)						tarball_mode="auto" ;;
+	esac
+	[[ "$retries" =~ ^[0-9]+$ ]] || retries="${NHOGET_RETRIES:-3}"
+	(( retries > 0 )) || retries=1
+	[[ "$git_timeout" =~ ^[0-9]+$ ]] || git_timeout=0
+
+	# GIT_TARBALL=yes never runs git: fetch the platform archive directly.
+	if [[ "$tarball_mode" = "yes" ]]; then
+		nhoget_msg info "GIT_TARBALL=yes: fetching the platform source archive."
+		nhoget_vcs_git_tarball "$url" "$dest" "$ref"
+		return $?
+	fi
 
 	if [[ -d "${dest}/.git" ]]; then
+		nhoget_msg info "Cloning Git repository: $url"
+		[[ -n "$ref" ]] && nhoget_msg info "  Reference: $ref"
 		nhoget_msg info "  Repository already exists. Updating..."
 		cd "$dest" || return 1
 		git reset --hard >/dev/null 2>&1
 		git clean -fd >/dev/null 2>&1
-		git fetch origin || return 1
+		git fetch origin || {
+			cd "$start_dir" 2>/dev/null || true
+			nhoget_vcs_git_fallback "$url" "$dest" "$ref" "$tarball_mode" \
+				"Updating the existing clone failed"
+			return $?
+		}
 		if [[ -n "$ref" ]]; then
-			git checkout "$ref" || return 1
+			git checkout "$ref" || {
+				cd "$start_dir" 2>/dev/null || true
+				nhoget_vcs_git_fallback "$url" "$dest" "$ref" "$tarball_mode" \
+					"Failed to checkout reference $ref"
+				return $?
+			}
 		fi
-	else
-		# Remove stale directory if it exists (non-git or empty)
-		if [[ -e "$dest" ]]; then
-			rm -rf "$dest"
+		nhoget_msg info "Source code ready."
+		return 0
+	fi
+
+	if ! command -v git >/dev/null 2>&1; then
+		nhoget_vcs_git_fallback "$url" "$dest" "$ref" "$tarball_mode" \
+			"git is not installed"
+		return $?
+	fi
+
+	nhoget_msg info "Cloning Git repository: $url"
+	[[ -n "$ref" ]] && nhoget_msg info "  Reference: $ref"
+
+	# A failed clone can leave a partial tree behind, so every attempt starts
+	# from an empty destination.
+	if [[ -e "$dest" ]]; then
+		rm -rf "$dest"
+	fi
+	mkdir -p "$dest"
+
+	# A server that stops responding must not hang the build forever. The cap
+	# is opt-out (NHOGET_GIT_TIMEOUT=0) and only used when timeout(1) exists.
+	local clone_cmd=(git clone "$url" "$dest")
+	if (( git_timeout > 0 )) && command -v timeout >/dev/null 2>&1; then
+		clone_cmd=(timeout "$git_timeout" "${clone_cmd[@]}")
+	fi
+
+	while (( attempt < retries )); do
+		attempt=$((attempt + 1))
+		(( attempt > 1 )) && nhoget_msg info "  Retrying Git clone ($attempt/$retries)..."
+		if "${clone_cmd[@]}"; then
+			cloned="yes"
+			break
 		fi
+		nhoget_msg warn "Git clone attempt $attempt/$retries failed."
+		rm -rf "$dest"
 		mkdir -p "$dest"
-		if ! git clone "$url" "$dest"; then
-			nhoget_msg err "Failed to clone Git repository."
+		(( attempt < retries )) && sleep 2
+	done
+
+	if [[ "$cloned" != "yes" ]]; then
+		nhoget_vcs_git_fallback "$url" "$dest" "$ref" "$tarball_mode" \
+			"Git clone failed after $retries attempt(s)"
+		return $?
+	fi
+
+	cd "$dest" || return 1
+	if [[ -n "$ref" ]]; then
+		if ! git fetch --depth 1 origin "$ref"; then
+			nhoget_msg err "Failed to fetch reference $ref."
 			return 1
 		fi
-		cd "$dest" || return 1
-		if [[ -n "$ref" ]]; then
-			if ! git fetch --depth 1 origin "$ref"; then
-				nhoget_msg err "Failed to fetch reference $ref."
-				return 1
-			fi
-			if ! git checkout "$ref"; then
-				nhoget_msg err "Failed to checkout reference $ref."
-				return 1
-			fi
+		if ! git checkout "$ref"; then
+			nhoget_msg err "Failed to checkout reference $ref."
+			return 1
 		fi
 	fi
 	nhoget_msg info "Source code ready."
@@ -369,6 +438,115 @@ nhoget_vcs_hg() {
 	return 0
 }
 
+# ---- Git archive fallback (git unavailable / unresponsive / failing) ----
+
+# nhoget_git_to_tarball_url() — Turn a supported Git URL into a source archive URL.
+# Usage: nhoget_git_to_tarball_url <git-url> [<ref>]
+# Prints the archive URL on stdout. Returns 0 on success and 1 when the
+# platform is not supported, so the caller can keep the original Git error.
+#
+# Supported, as in the initramfs fake-git this is modelled on:
+#   GitHub, GitLab and Codeberg. An empty ref means the default branch and is
+#   requested as "HEAD", which the three platforms resolve for us (GitHub
+#   accepts archive/<ref>.tar.gz for both branches and tags).
+nhoget_git_to_tarball_url() {
+	local url="$1"
+	local ref="${2:-HEAD}"
+	local user repo
+
+	# Tolerate the "git+" prefix the fetch auto-detection understands and a
+	# trailing ".git" (the reference script only matched URLs ending in ".git").
+	url="${url#git+}"
+	url="${url%.git}"
+
+	if [[ "$url" =~ ^https://github\.com/([^/]+)/([^/]+)$ ]]; then
+		user="${BASH_REMATCH[1]}"
+		repo="${BASH_REMATCH[2]}"
+		echo "https://github.com/${user}/${repo}/archive/${ref}.tar.gz"
+	elif [[ "$url" =~ ^https://gitlab\.com/([^/]+)/([^/]+)$ ]]; then
+		user="${BASH_REMATCH[1]}"
+		repo="${BASH_REMATCH[2]}"
+		echo "https://gitlab.com/${user}/${repo}/-/archive/${ref}/${repo}-${ref}.tar.gz"
+	elif [[ "$url" =~ ^https://codeberg\.org/([^/]+)/([^/]+)$ ]]; then
+		user="${BASH_REMATCH[1]}"
+		repo="${BASH_REMATCH[2]}"
+		echo "https://codeberg.org/${user}/${repo}/archive/${ref}.tar.gz"
+	else
+		return 1
+	fi
+	return 0
+}
+
+# nhoget_vcs_git_tarball() — Fetch a Git source as a platform archive.
+# Usage: nhoget_vcs_git_tarball <url> <dest> [<ref>]
+# Downloads and extracts the archive into <dest> and writes a minimal .git so
+# tools that probe for a repository keep working, the way fake-git does.
+nhoget_vcs_git_tarball() {
+	local url="$1"
+	local dest="$2"
+	local ref="$3"
+	local tarball_url
+
+	tarball_url=$(nhoget_git_to_tarball_url "$url" "$ref") || {
+		nhoget_msg err "No source archive is available for: $url"
+		nhoget_msg err "Supported platforms: GitHub, GitLab, Codeberg."
+		return 1
+	}
+
+	nhoget_msg info "Fetching source archive: $tarball_url"
+
+	# Resolve the destination so the directory changes below cannot change what
+	# is meant, and work from its parent so removing a stale tree can never
+	# delete the directory the shell is standing in.
+	case "$dest" in
+		/*) ;;
+		*)  dest="${PWD}/${dest}" ;;
+	esac
+	local parent
+	parent="$(dirname "$dest")"
+	mkdir -p "$parent" || return 1
+	cd "$parent" || return 1
+	rm -rf "$dest"
+
+	if ! nhoget_fetch_tarball "$tarball_url" "$dest"; then
+		nhoget_msg err "Failed to fetch the source archive: $tarball_url"
+		rm -rf "$dest"
+		return 1
+	fi
+
+	# Minimal fake repository, matching the initramfs fake-git. The HEAD branch
+	# is only cosmetic: the archive itself already holds the requested ref.
+	mkdir -p "${dest}/.git" || return 1
+	{
+		printf '[core]\n'
+		printf '\trepositoryformatversion = 0\n'
+		printf '\tbare = false\n'
+	} > "${dest}/.git/config"
+	printf 'ref: refs/heads/%s\n' "${ref:-master}" > "${dest}/.git/HEAD"
+
+	cd "$dest" || return 1
+	nhoget_msg info "Source code ready (from archive)."
+	return 0
+}
+
+# nhoget_vcs_git_fallback() — Fall back to the archive or fail with a reason.
+# Usage: nhoget_vcs_git_fallback <url> <dest> <ref> <mode> <reason>
+nhoget_vcs_git_fallback() {
+	local url="$1"
+	local dest="$2"
+	local ref="$3"
+	local mode="$4"
+	local reason="$5"
+
+	if [[ "$mode" = "auto" ]]; then
+		nhoget_msg warn "$reason; falling back to the source archive."
+		nhoget_vcs_git_tarball "$url" "$dest" "$ref"
+		return $?
+	fi
+	nhoget_msg err "$reason (GIT_TARBALL=no disables the archive fallback)."
+	return 1
+}
+
 # ---- High-level: auto-detect source type from URL ----
 
 nhoget_fetch() {
@@ -413,21 +591,26 @@ nhoget_fetch_tarball() {
 
 	mkdir -p "$dest"
 
+	# Keep the extraction status: the caller decides what to do with a failed
+	# unpack, but it must not be reported as a success. "|| status=$?" also
+	# keeps errexit from aborting mid-function when the library is sourced by
+	# a shell that runs with set -e.
+	local extract_status=0
 	case "$filename" in
 		*.tar.zst|*.tar.zst.*)
-			zstd -dc "$tmpfile" | tar xf - -C "$dest" --strip-components=1 ;;
+			zstd -dc "$tmpfile" | tar xf - -C "$dest" --strip-components=1 || extract_status=$? ;;
 		*.tar.xz|*.tar.xz.*|*.txz)
-			tar xJf "$tmpfile" -C "$dest" --strip-components=1 ;;
+			tar xJf "$tmpfile" -C "$dest" --strip-components=1 || extract_status=$? ;;
 		*.tar.bz2|*.tar.bz2.*|*.tbz2)
-			tar xjf "$tmpfile" -C "$dest" --strip-components=1 ;;
+			tar xjf "$tmpfile" -C "$dest" --strip-components=1 || extract_status=$? ;;
 		*.tar.gz|*.tar.gz.*|*.tgz)
-			tar xzf "$tmpfile" -C "$dest" --strip-components=1 ;;
+			tar xzf "$tmpfile" -C "$dest" --strip-components=1 || extract_status=$? ;;
 		*.tar)
-			tar xf "$tmpfile" -C "$dest" --strip-components=1 ;;
+			tar xf "$tmpfile" -C "$dest" --strip-components=1 || extract_status=$? ;;
 		*.zip|*.zip.*)
-			bsdtar xf "$tmpfile" -C "$dest" --strip-components=1 ;;
+			bsdtar xf "$tmpfile" -C "$dest" --strip-components=1 || extract_status=$? ;;
 		*.AppImage|*.appimage)
-			7z x "$tmpfile" -o"$dest" >/dev/null 2>&1 ;;
+			7z x "$tmpfile" -o"$dest" >/dev/null 2>&1 || extract_status=$? ;;
 		*)
 			nhoget_msg err "Unsupported archive format: $filename"
 			rm -f "$tmpfile"
@@ -435,6 +618,10 @@ nhoget_fetch_tarball() {
 	esac
 
 	rm -f "$tmpfile"
+	if (( extract_status != 0 )); then
+		nhoget_msg err "Failed to extract archive: $filename"
+		return 1
+	fi
 	nhoget_msg info "Extracted to $dest"
 	return 0
 }
@@ -465,5 +652,13 @@ Options:
   --backend BACKEND         Force backend (wget|curl|wget-bb|auto)
   -h, --help                Show this help
   --version                 Show version
+
+Environment (also settable in nhopkg.conf):
+  GIT_TARBALL=yes|auto|no   Git sources: force the platform archive, fall back
+                            when git is missing/fails/times out (default), or
+                            use git only
+  NHOGET_GIT_RETRIES=N      git clone attempts before the archive fallback
+                            (default: NHOGET_RETRIES)
+  NHOGET_GIT_TIMEOUT=SECS   hard cap per git clone attempt (0 = no cap)
 EOF
 }
