@@ -948,19 +948,16 @@ check_file_conflicts() {
 	: > "$tmp_conflicts"
 
 	# 1. New package paths (exact, normalized), excluding directories
-	tar tf "$data_tar" 2>/dev/null 		| grep -v '/$' 		| while IFS= read -r p; do
-			[[ -z "$p" ]] && continue
-			_fileconflict_norm_path "$p"
-		done | sort -u > "$tmp_new"
+	tar tf "$data_tar" 2>/dev/null \
+		| awk '!/\/$/{p=$0; sub(/^\.\//,"",p); sub(/^\/+/,"",p); if(p!="") print "/"p}' \
+		| sort -u > "$tmp_new"
 
 	# 2. One single index: <path>\t<owner>
 	for f in "${files_dir}"/*.zst; do
 		[[ -f "$f" ]] || continue
 		owner=$(basename "$f" .zst)
-		zstd -dc "$f" 2>/dev/null 			| grep -v '^#' 			| while IFS= read -r p; do
-				[[ -z "$p" ]] && continue
-				printf '%s\t%s\n' "$(_fileconflict_norm_path "$p")" "$owner"
-			done
+		zstd -dc "$f" 2>/dev/null \
+			| awk -v o="$owner" '!/^#/{p=$0; sub(/^\.\//,"",p); sub(/^\/+/,"",p); if(p!="") print "/"p "\t" o}'
 	done | sort > "$tmp_index"
 
 	# Nothing to compare
