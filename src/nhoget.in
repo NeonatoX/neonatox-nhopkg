@@ -95,8 +95,8 @@ parse_opts() {
 			--backend)		shift; NHOGET_BACKEND="$1" ;;
 			download|clone|fetch|patch)
 				NHOGET_CMD="$1" ;;
-			--*)			echo " *** Unknown option: $1" >&2; exit 1 ;;
-			-*)				echo " *** Unknown option: $1" >&2; exit 1 ;;
+			--*)			echo " *** Unknown option: $1. Use -h for help." >&2; exit 1 ;;
+			-*)				echo " *** Unknown option: $1. Use -h for help." >&2; exit 1 ;;
 			*)				args+=("$1") ;;
 		esac
 		shift
@@ -116,7 +116,8 @@ main() {
 	fi
 
 	if [[ -n "$NHOGET_SHOW_VERSION" ]]; then
-		echo "nhoget version $PACKAGE_VERSION"
+		echo "nhoget ${PACKAGE_VERSION}"
+		echo "Copyright (C) 2009-@RELEASEDATE@  Carlos Sánchez <cargabsj175@gmail.com>"
 		exit 0
 	fi
 
@@ -126,7 +127,7 @@ main() {
 	fi
 
 	if [[ -z "$NHOGET_URL" ]]; then
-		echo " *** No URL specified." >&2
+		echo " *** No URL specified. Use -h for help." >&2
 		exit 1
 	fi
 

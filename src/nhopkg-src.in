@@ -62,31 +62,26 @@ fi
 # Section: Usage
 #==============================================================================
 nhopkg_src_usage() {
-	echog "Usage:"
-	echo "  nhopkg-src --init [<name>] [--meta]"
-	echo "  nhopkg-src --createpackage [--force]"
-	echo "  nhopkg-src --buildpackage"
-	echo "  nhopkg-src --validate [<nhoid_file>]"
-	echo "  nhopkg-src --get-source <project> [--ref <ref>] [--from-index]"
-	echo "  nhopkg-src --list-sources [--ref <ref>]"
-	echo "  nhopkg-src --search-sources <pattern> [--ref <ref>]"
-	echo "  nhopkg-src --show-source <project> [--ref <ref>]"
+	echo
+	echog "Usage: nhopkg-src <command> [options]"
+	echo
+	echog "Commands:"
+	echog "      --init [<name>]\t\tCreate a new source package project."
+	echog "      --createpackage\t\tPackage project into .srcnho."
+	echog "      --buildpackage\t\tBuild source package with nhopkg -bv."
+	echog "      --validate [<file>]\tValidate a nhoid file."
+	echog "      --get-source <project>\tClone source from NHOPKG_GIT_SOURCES."
+	echog "      --list-sources\t\tList recipes cached by 'nhopkg -U'."
+	echog "      --search-sources <pat>\tSearch by name, description, group or dependency."
+	echog "      --show-source <project>\tShow a cached recipe and its provenance."
 	echo
 	echog "Options:"
-	echo "  --init [<name>]       Create a new source package project"
-	echo "  --meta                Create a metapackage (no source, groups packages)"
-	echo "  --createpackage       Package project into .srcnho"
-	echo "  --force               Overwrite existing .srcnho"
-	echo "  --buildpackage        Build source package with nhopkg -bv"
-	echo "  --validate [<file>]   Validate a nhoid file"
-	echo "  --get-source <proj>   Clone source from NHOPKG_GIT_SOURCES"
-	echo "  --from-index          Use the local source index (no GitLab metadata)"
-	echo "  --list-sources        List recipes cached by 'nhopkg -U'"
-	echo "  --search-sources <pat> Search by name, description, group or dependency"
-	echo "  --show-source <proj>  Show a cached recipe and its provenance"
-	echo "  --ref <ref>           Git reference (tag/branch/commit)"
-	echo "  -h, --help            Show this help"
-	echo "  --version             Show version"
+	echog "      --meta\t\t\tCreate a metapackage (no source, groups packages)."
+	echog "      --force\t\t\tOverwrite existing .srcnho."
+	echog "      --from-index\t\tUse the local source index (no GitLab metadata)."
+	echog "      --ref <ref>\t\tGit reference (tag/branch/commit)."
+	echog "  -h, --help\t\t\tShow this help page."
+	echog "      --version\t\t\tShow version."
 }
 
 #==============================================================================
@@ -841,7 +836,8 @@ while [[ $# -gt 0 ]]; do
 			exit 0
 			;;
 		--version)
-			echo "nhopkg-src @PACKAGE_VERSION@ @RELEASEDATE@"
+			echo "nhopkg-src @PACKAGE_VERSION@"
+			echo "Copyright (C) 2009-@RELEASEDATE@  Carlos Sánchez <cargabsj175@gmail.com>"
 			exit 0
 			;;
 		*)

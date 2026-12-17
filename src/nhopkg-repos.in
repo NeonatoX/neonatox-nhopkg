@@ -72,6 +72,39 @@ if [[ -f "${NHOPKG_NHOID_LIB}" ]]; then
 fi
 
 #==============================================================================
+# Section: Usage
+#==============================================================================
+nhopkg_repos_usage() {
+	echo
+	echog "Usage: nhopkg-repos <command> [options]"
+	echo
+	echog "Repository management:"
+	echog "  -A, --add-to-repo		Add packages to a repository."
+	echog "  -o, --repo-dir <dir>		Repository root directory."
+	echog "      --add-repo <name> <url>	Add repository to configuration."
+	echog "      --remove-repo <name>	Remove repository from configuration."
+	echog "      --list-repos		List configured repositories."
+	echo
+	echog "Signing & verification:"
+	echog "  -s, --sign <pkg.nho>		Sign a package."
+	echog "      --sign-all		Sign unsigned packages in repo."
+	echog "      --verify <pkg.nho>	Verify package signature."
+	echog "      --keygen			Generate new GPG key."
+	echog "      --import-key <file|url>	Import public key."
+	echog "      --export-key [<id>]	Export public key."
+	echog "      --list-keys		List trusted keys."
+	echog "      --remove-key <id>		Remove key from trust ring."
+	echo
+	echog "Options:"
+	echog "  -k, --key <id>		Key to use for signing."
+	echog "      --batch			Non-interactive mode (CI/CD)."
+	echog "      --passphrase-file <file>	Passphrase file (batch mode)."
+	echog "      --verify-incoming		Verify incoming package signatures."
+	echog "  -h, --help			Show this help page."
+	echog "      --version			Show version."
+}
+
+#==============================================================================
 # Section: Argument parsing
 #==============================================================================
 SHORTOPTIONS="Ao:sk:"
@@ -194,33 +227,7 @@ while [[ "${1}" != "--" ]]; do
 			VERIFY_INCOMING=1
 		;;
 		-h|--help)
-			echog "Usage: nhopkg-repos <command> [options]"
-			echo
-			echog "Repository management:"
-			echog "  -A, --add-to-repo             Add packages to a repository"
-			echog "  -o, --repo-dir <dir>          Repository root directory"
-			echog "      --add-repo <name> <url>   Add repository to configuration"
-			echog "      --remove-repo <name>      Remove repository from configuration"
-			echog "      --list-repos              List configured repositories"
-			echo
-			echog "Signing & verification:"
-			echog "  -s, --sign <pkg.nho>          Sign a package"
-			echog "      --sign-all                Sign unsigned packages in repo"
-			echog "      --verify <pkg.nho>        Verify package signature"
-			echog "      --keygen                  Generate new GPG key"
-			echog "      --import-key <file|url>   Import public key"
-			echog "      --export-key [<id>]       Export public key"
-			echog "      --list-keys               List trusted keys"
-			echog "      --remove-key <id>         Remove key from trust ring"
-			echo
-			echog "Options:"
-			echog "  -k, --key <id>                Key to use for signing"
-			echog "      --batch                   Non-interactive mode (CI/CD)"
-			echog "      --passphrase-file <file>  Passphrase file (batch mode)"
-			echog "      --verify-incoming         Verify incoming package signatures"
-			echo
-			echog "  -h, --help                    Show this help"
-			echog "      --version                 Show version"
+			nhopkg_repos_usage
 			exit 0
 		;;
 		--version)

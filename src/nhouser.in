@@ -55,27 +55,28 @@ else
 fi
 
 usage() {
+	echo
 	echog "Usage:"
-	echo "	nhouser --check|--create --user NAME [options]"
-	echo "	nhouser --check|--create --group NAME [--gid GID]"
+	echog "  nhouser --check|--create --user NAME [options]"
+	echog "  nhouser --check|--create --group NAME [--gid GID]"
 	echo
 	echog "Users and groups management for nhopkg."
 	echo
-	echog "  --version\tShows version."
-	echog "  -h, --help\tShows this help page."
-	echo
 	echog "Options:"
-	echo "  --user NAME"
-	echo "  --uid UID"
-	echo "  --uname COMMENT"
-	echo "  --udir HOME"
-	echo "  --shell SHELL"
-	echo "  --group NAME"
-	echo "  --gid GID"
-	echo "  --groups \"g1,g2\""
-	echo "  --locked\tLock the user account (passwd -l)."
-	echo
-	echog "  -v, --verbose\tVerbose operations."
+	echog "      --check\t\t\tCheck if user or group exists."
+	echog "      --create\t\t\tCreate user or group."
+	echog "      --user NAME\t\tUser name."
+	echog "      --uid UID\t\t\tUser ID."
+	echog "      --uname COMMENT\t\tUser comment (GECOS)."
+	echog "      --udir HOME\t\tHome directory."
+	echog "      --shell SHELL\t\tLogin shell."
+	echog "      --group NAME\t\tGroup name."
+	echog "      --gid GID\t\t\tGroup ID."
+	echog "      --groups \"g1,g2\"\t\tSupplementary groups."
+	echog "      --locked\t\t\tLock the user account (passwd -l)."
+	echog "  -v, --verbose\t\t\tVerbose operations."
+	echog "  -h, --help\t\t\tShow this help page."
+	echog "      --version\t\t\tShow version."
 }
 
 MODE=""
@@ -106,13 +107,13 @@ while [ $# -gt 0 ]; do
 			exit 0
 			;;
 		*)
-			echo "Invalid option: $1" >&2
+			echo " * Invalid option: $1. Use -h for help." >&2
 			exit 1
 			;;
 	esac
 	shift
 done
 
-[ -z "$MODE" ] && { echo "Missing --check or --create" >&2; exit 1; }
+[ -z "$MODE" ] && { echo " * Missing --check or --create. Use -h for help." >&2; exit 1; }
 
 nhouser "$MODE" "${ARGS[@]}"

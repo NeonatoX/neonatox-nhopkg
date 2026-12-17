@@ -47,10 +47,13 @@ while [[ $# -gt 0 ]]; do
             cat <<'USAGE'
 Usage: nhopkg-bb-setup [--check | --regenerate | --enable <applet...> | --disable <applet...>]
 
-  --check                 Verify applets; exit 1 if something is broken
-  --regenerate            Regenerate official + extra applets and remove strays
-  --enable <applet...>    Enable extra BusyBox applet(s) and persist them
-  --disable <applet...>   Disable extra BusyBox applet(s) and remove persistence
+Options:
+  --check                 Verify applets; exit 1 if something is broken.
+  --regenerate            Regenerate official + extra applets and remove strays.
+  --enable <applet...>    Enable extra BusyBox applet(s) and persist them.
+  --disable <applet...>   Disable extra BusyBox applet(s) and remove persistence.
+  -h, --help              Show this help page.
+  --version               Show version.
 
 Notes:
   - Applets provisioned by nhopkg (RAW_APPLETS) are not manageable at runtime.
@@ -58,7 +61,13 @@ Notes:
 USAGE
             exit 0
             ;;
+        --version)
+            echo "nhopkg-bb-setup @PACKAGE_VERSION@"
+            echo "Copyright (C) 2009-@RELEASEDATE@  Carlos Sánchez <cargabsj175@gmail.com>"
+            exit 0
+            ;;
         *) echo "Usage: nhopkg-bb-setup [--check | --regenerate | --enable <applet...> | --disable <applet...>]" >&2
+           echo "Use -h for help." >&2
            exit 2 ;;
     esac
 done

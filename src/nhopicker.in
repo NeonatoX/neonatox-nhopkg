@@ -47,18 +47,19 @@ else
 fi
 
 usage() {
-	echog "Usage:"
-	echo "	nhopicker <source_dir> <dest_dir> <pattern> [<pattern> ...]"
+	echo
+	echog "Usage: nhopicker <source_dir> <dest_dir> <pattern> [<pattern> ...]"
 	echo
 	echog "Move files from a source tree to a destination tree."
 	echo
 	echog "Arguments:"
-	echo "  source_dir      Source directory (staging / DESTDIR)"
-	echo "  dest_dir        Destination directory (subpackage dir or system root)"
-	echo "  pattern         One or more find -path patterns (e.g. \"*.a\", \"*.h\", \"*/bin/*\")"
+	echog "  source_dir\t\tSource directory (staging / DESTDIR)."
+	echog "  dest_dir\t\tDestination directory (subpackage dir or system root)."
+	echog "  pattern\t\tOne or more find -path patterns (e.g. \"*.a\", \"*.h\", \"*/bin/*\")."
 	echo
-	echog "  -h, --help      Show this help page."
-	echog "      --version   Show version."
+	echog "Options:"
+	echog "  -h, --help\t\tShow this help page."
+	echog "      --version\t\tShow version."
 }
 
 if [[ $# -eq 0 ]]; then

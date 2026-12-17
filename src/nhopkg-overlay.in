@@ -112,6 +112,38 @@ cleanup() {
 	fi
 }
 
+# ===============================
+# Usage
+# ===============================
+nhopkg_overlay_usage() {
+	echo
+	echog "Usage: nhopkg-overlay"
+	echo
+	echog "Open an isolated overlay shell (changes do not touch the host system)."
+	echo
+	echog "Options:"
+	echog "  -h, --help		Show this help page."
+	echog "      --version		Show version."
+}
+
+for _arg in "$@"; do
+	case "${_arg}" in
+		-h|--help)
+			nhopkg_overlay_usage
+			exit 0
+			;;
+		--version)
+			echo "nhopkg-overlay @PACKAGE_VERSION@"
+			echo "Copyright (C) 2009-@RELEASEDATE@  Carlos Sánchez <cargabsj175@gmail.com>"
+			exit 0
+			;;
+		*)
+			echog " * Unknown option: ${_arg}. Use -h for help." >&2
+			exit 1
+			;;
+	esac
+done
+
 trap cleanup EXIT INT TERM
 
 # ===============================

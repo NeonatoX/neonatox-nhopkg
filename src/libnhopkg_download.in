@@ -628,37 +628,33 @@ nhoget_fetch_tarball() {
 
 # ---- Print usage ----
 nhoget_usage() {
-	cat <<EOF
-Usage: nhoget <command> [options] <url> [<dest>]
-
-Commands:
-  download     Download a file (HTTP/HTTPS)
-  clone        Clone a VCS repository (git, svn, hg)
-  fetch        Auto-detect from URL and download/clone
-  patch        Download a patch/diff file to current directory
-
-Options:
-  -o, --output FILE         Save to specific file (download only)
-  -O, --output-dir DIR      Save to directory
-  -r, --resume              Resume partial download
-  -t, --timeout SECS        Timeout in seconds (default: $NHOGET_TIMEOUT)
-  --retries N               Number of retries (default: $NHOGET_RETRIES)
-  -q, --quiet               Quiet mode
-  -v, --verbose             Verbose output
-  --hash TYPE:VALUE         Verify hash after download
-  --type TYPE               Force source type (tarball|git|svn|hg)
-  --ref REF                 VCS reference (tag/branch/commit/revision)
-  --depth N                 Shallow clone depth (git only)
-  --backend BACKEND         Force backend (wget|curl|wget-bb|auto)
-  -h, --help                Show this help
-  --version                 Show version
-
-Environment (also settable in nhopkg.conf):
-  GIT_TARBALL=yes|auto|no   Git sources: force the platform archive, fall back
-                            when git is missing/fails/times out (default), or
-                            use git only
-  NHOGET_GIT_RETRIES=N      git clone attempts before the archive fallback
-                            (default: NHOGET_RETRIES)
-  NHOGET_GIT_TIMEOUT=SECS   hard cap per git clone attempt (0 = no cap)
-EOF
+	echo
+	echog "Usage: nhoget <command> [options] <url> [<dest>]"
+	echo
+	echog "Commands:"
+	echog "  download\t\tDownload a file (HTTP/HTTPS)."
+	echog "  clone\t\t\tClone a VCS repository (git, svn, hg)."
+	echog "  fetch\t\t\tAuto-detect from URL and download/clone."
+	echog "  patch\t\t\tDownload a patch/diff file to current directory."
+	echo
+	echog "Options:"
+	echog "  -o, --output FILE\t\tSave to specific file (download only)."
+	echog "  -O, --output-dir DIR\t\tSave to directory."
+	echog "  -r, --resume\t\t\tResume partial download."
+	echog "  -t, --timeout SECS\t\tTimeout in seconds (default: ${NHOGET_TIMEOUT})."
+	echog "      --retries N\t\tNumber of retries (default: ${NHOGET_RETRIES})."
+	echog "  -q, --quiet\t\t\tQuiet mode."
+	echog "  -v, --verbose\t\t\tVerbose output."
+	echog "      --hash TYPE:VALUE\t\tVerify hash after download."
+	echog "      --type TYPE\t\tForce source type (tarball|git|svn|hg)."
+	echog "      --ref REF\t\t\tVCS reference (tag/branch/commit/revision)."
+	echog "      --depth N\t\t\tShallow clone depth (git only)."
+	echog "      --backend BACKEND\t\tForce backend (wget|curl|wget-bb|auto)."
+	echog "  -h, --help\t\t\tShow this help page."
+	echog "      --version\t\t\tShow version."
+	echo
+	echog "Environment (also settable in nhopkg.conf):"
+	echog "  GIT_TARBALL=yes|auto|no\tGit sources: force platform archive, fall back when git is missing/fails/times out (default), or use git only."
+	echog "  NHOGET_GIT_RETRIES=N\t\tgit clone attempts before archive fallback (default: NHOGET_RETRIES)."
+	echog "  NHOGET_GIT_TIMEOUT=SECS\thard cap per git clone attempt (0 = no cap)."
 }
