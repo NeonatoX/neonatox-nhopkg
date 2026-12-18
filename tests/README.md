@@ -178,6 +178,12 @@ counts and refs are direct observations rather than source-text assertions.
   different rule: a corrupt archive, a glob in the name, a slash, a traversal,
   an empty version, a shell metacharacter in the version. The batch keeps
   going, the valid package in it still goes in, and the exit status is 1.
+- **A corrupt `.nho` in the repository is reported, not indexed.** An empty
+  `.nho` makes the `awk` that reads its `nhoid` print `--`. That used to pass
+  the guard and become a `grep -qxF -- <file>` with no pattern, which then
+  waited for input on stdin. The run now names the package as having an
+  unreadable `nhoid` and fails the integrity check; the test uses `timeout` so
+  a regression fails instead of hanging the suite.
 - **The audit catches what it was written for.** See "mutants" below.
 
 ## What `check-repo-signing.sh` covers
@@ -608,6 +614,7 @@ would fail if the fix were reverted. The mutant is applied to the copy in
 | Mutant | Restores | Used by |
 |---|---|---|
 | `pre-fase1` | the `name-*` purge globs | `check-add-to-repo.sh` |
+| `pre-grep-no-ddash` | the leading-dash guard and `--` before the grep pattern in the integrity audit | `check-add-to-repo.sh` |
 | `pre-fase2a` | retiring a version without purging its index metadata | `check-retired-metadata.sh` |
 | `pre-sign-interactive` | `gpg` without `--batch`/`--yes` in `crypto_sign_file()` | `check-repo-signing.sh` |
 | `pre-sign-resign` | looking for a signature in the extraction directory instead of the `.nho` | `check-repo-signing.sh` |
