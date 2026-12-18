@@ -1,3 +1,17 @@
+2.4.0 (2026-12-18)
+--------------------------------
+* feat(nhopkg): transparent cross-compilation with --packaging --arch=<target>: libnhopkg_toolchain locates the cross toolchain (NHOPKG_CROSS_PREFIX or Debian/Ubuntu/Arch/musl/Buildroot candidates), exports CC/CXX/AR/STRIP/RANLIB/CHOST/HOST/BUILD plus pkg-config sysroot/CONFIG_SITE and generated CMake/Meson cross files and shims; NHOPKG_ARCH_NOBUILD=yes keeps metadata-only builds working with a warning, and --strip-binaries honors ${STRIP:-strip}
+* feat(nhopkg): --check-arch validates that every ELF in the built package matches --arch before the .nho is created (LC_ALL=C readelf, neoelf fallback; warns and skips if neither is available)
+* feat(nhopkg): file conflict detection before extracting a binary package, aborting on collisions unless --force is given; same-package paths, declared Replaces and Backup/NOUPGRADE entries are excluded, and --owner <path> reports which installed package owns a file
+* feat(nhoget): GIT_TARBALL=yes|auto|no (default auto) falls back to platform source archives (GitHub/GitLab/Codeberg) when git is missing, unresponsive or exhausts retries, with retry/timeout controls
+* feat(nhoget): skip download when the output file already matches the declared --hash (also honored by patch downloads)
+* feat(nhopkg-bb-setup): manage extra BusyBox applets with --enable/--disable, persisted in /var/lib/nhopkg/extra-applets (nhopkg-provisioned and blacklisted applets remain protected; extras survive reinstalls/upgrades)
+* feat(build): add -D_GNU_SOURCE to NHOPKG_CFLAGS on musl
+* fix(toolchain): return success on cached native detection
+* refactor(cli): standardize -h/--help and --version across tools (consistent Usage/sections, common version format; nhopkg-overlay gains -h/--help/--version)
+* docs: document cross-compilation variables and flags, and fix stale default compiler flags in nhopkg.conf(5)
+* internal: centralize nhoid handling in libnhoid and extract toolchain i18n strings
+
 2.3.0 (2026-11-23)
 --------------------------------
 * feat(nhopkg): new NHOPKG_USE_SOURCE_INDEX switch, defaulting to no in the generated config; nhopkg -C now clones from GitLab and follows the repository HEAD unless the switch is set to yes, and the BuildDep fallback requires both switches enabled
