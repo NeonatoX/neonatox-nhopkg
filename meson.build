@@ -79,13 +79,13 @@ busybox_prebuilt = {
   'internal': 'busybox',
   'version': '1.37.0',
   'rev': 'r1',
-  'sha256': 'af1822c686fda5ab1473e5b87f182483b4dbced8da2434ef0c0887518b8c80a5',
+  'sha256': '2da5117c0eef3cf10131cf0a52576e08d02042bae42827ad03329c0444de7f5d',
 }
 zstd_prebuilt = {
   'internal': 'zstd',
   'version': '1.5.6',
   'rev': 'r1',
-  'sha256': '990ef0a49890d73862ddb6e6a4db34fff3a0290fcffdff00d580b4c576055fb7',
+  'sha256': 'adb6d4341baaaee2bf3b117465f8c2e01df928db1303ef1710ef624a61e56eed',
 }
 
 _tools_cache = meson.current_build_dir() / '.nhopkg-tools'
