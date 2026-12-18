@@ -174,6 +174,19 @@ MUTANTS = {
         ('\t\t\t\tgrep -qxF -- "${_nh_chk_id}" "${_nh_chk_dir}/files" || {',
          '\t\t\t\tgrep -qxF "${_nh_chk_id}" "${_nh_chk_dir}/files" || {'),
     ],
+    # mktemp made the repacked .nho 0600 and mv kept that mode. The second
+    # marker removes the safety net that normalises an already signed source
+    # when it is copied into the repository.
+    "pre-sign-mode-600": [
+        ('\tchmod 0644 "${tmp}" || { rm -f "${tmp}"; return 1; }',
+         '\t:  # mutant: mktemp 0600 survives the mv'),
+        ('\t\tif ! chmod 0644 "${repodir}/$(basename "${pkgpath}")"; then\n'
+         '\t\t\techog " * Unable to set permissions on $(basename "${pkgpath}")." >&2\n'
+         '\t\t\t_nh_repo_skip "$pkgpath" "chmod failed" "fail"\n'
+         '\t\t\tcontinue\n'
+         '\t\tfi\n',
+         '\t\t:  # mutant: the published .nho keeps the copied 0600 mode\n'),
+    ],
     # The three below are in src/nhopkg.in, the client's build path.
     #
     # "tar -C dir cp --files-from=..." relies on the old-style bundling of -c

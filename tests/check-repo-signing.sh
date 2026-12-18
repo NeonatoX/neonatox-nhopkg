@@ -183,6 +183,10 @@ assert_eq 0 "$(wc -l < "${FAKE_GPG_PROMPT_LOG}")" "gpg never asks to overwrite a
 assert_missing "${out}" "published without a signature" "nothing is published unsigned"
 
 for pkg in "${R}"/extra/*.nho; do
+	assert_eq "644" "$(stat -c %a "${pkg}")" \
+		"$(basename "${pkg}") is published world-readable"
+	assert_eq "644" "$(stat -c %a "${PKGDIR}/$(basename "${pkg}")")" \
+		"$(basename "${pkg}") is left world-readable in PKGDIR"
 	assert_contains "$(tar tf "${pkg}" 2>/dev/null)" "signature.gpg" \
 		"$(basename "${pkg}") carries a signature"
 	hash=$(nho_data_hash "${pkg}")
@@ -328,5 +332,24 @@ printf '%s\n' "${out}" > "${LOGS}/sign-mutant-silent.log"
 assert_contains "${out}" "   - Signed." "the old code claims a signature that was never made"
 assert_missing "${out}" "unable to sign" "the old code gives no warning"
 assert_missing "${out}" "published without a signature" "the old code reports no unsigned package"
+
+# ---------------------------------------------------------------------------
+head1 "signed packages are published 0644, not mktemp's 0600"
+# ---------------------------------------------------------------------------
+
+# Without both chmod lines, the repacked source and the published copy keep
+# the 0600 mode of mktemp/cp. The mutant reproduces that exactly.
+setup_tool pre-sign-mode-600
+prepare_signing_env
+setup_signing_crypto clean
+"${TESTS_DIR}/make-packages.sh" >/dev/null
+M4="${REPOS}/mutant-mode"
+out=$(run_add "${M4}" ok alpha-1.0-n27.linux-x86_64.nho); rc=$?
+printf '%s\n' "${out}" > "${LOGS}/sign-mutant-mode.log"
+assert_status 0 "${rc}" "the mutant still signs and publishes the package"
+assert_eq "600" "$(stat -c %a "${PKGDIR}/alpha-1.0-n27.linux-x86_64.nho")" \
+	"without the fix the repacked source is 0600 (this is the bug)"
+assert_eq "600" "$(stat -c %a "${M4}/extra/alpha-1.0-n27.linux-x86_64.nho")" \
+	"without the fix the published package is 0600 (this is the bug)"
 
 exit "$(t_summary)"
