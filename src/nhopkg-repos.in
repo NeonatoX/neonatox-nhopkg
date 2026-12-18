@@ -966,20 +966,23 @@ case "${NHOPKG_OPTION}" in
 			_nh_chk_total=$((_nh_chk_total + 1))
 			_nh_chk_id=$(tar xfO "${_nh_chk_f}" nhoid 2>/dev/null | \
 				awk -F'\t' '/^# Name:/{n=$2} /^# Version:/{v=$2} /^# Release:/{r=$2} END{print n"-"v"-"r}')
-			if [[ -z "${_nh_chk_id}" || "${_nh_chk_id}" == "-" ]]; then
+			# awk prints "--" when every field is empty: a corrupt or empty
+			# .nho used to slip through as a valid id. A leading dash is also
+			# unsafe below, where the id is a grep pattern.
+			if [[ -z "${_nh_chk_id}" || "${_nh_chk_id}" == -* ]]; then
 				echog " *** $(basename "${_nh_chk_f}"): unreadable nhoid, cannot be indexed." >&2
 				_nh_integrity_errors=$((_nh_integrity_errors + 1))
 				continue
 			fi
 			printf '%s\n' "${_nh_chk_id}" >> "${_nh_chk_dir}/live"
-			grep -qxF "${_nh_chk_id}" "${_nh_chk_dir}/packages" || {
+			grep -qxF -- "${_nh_chk_id}" "${_nh_chk_dir}/packages" || {
 				echog " *** $(basename "${_nh_chk_f}"): ${_nh_chk_id} is not in core.packages.tar.zst." >&2
 				_nh_integrity_errors=$((_nh_integrity_errors + 1))
 			}
 			# A package with no data.tar.zst (a metapackage) has no file
 			# list by design; only packages that ship files need one.
 			if tar tf "${_nh_chk_f}" 2>/dev/null | grep -qx "data.tar.zst"; then
-				grep -qxF "${_nh_chk_id}" "${_nh_chk_dir}/files" || {
+				grep -qxF -- "${_nh_chk_id}" "${_nh_chk_dir}/files" || {
 					echog " *** $(basename "${_nh_chk_f}"): ${_nh_chk_id} has no file list in core.files.tar.zst." >&2
 					_nh_integrity_errors=$((_nh_integrity_errors + 1))
 				}
