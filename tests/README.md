@@ -201,6 +201,10 @@ hanging it.
   kinds of signature. This also pins the repack: writing to a relative
   `$pkgpath` after `cd` into a temp dir left the original, unsigned `.nho`
   published, and extracting only `data.tar.zst` dropped `nhoid` from it.
+- **Published packages are 0644.** `mktemp` creates the repack file as 0600
+  and both `mv` and `cp` keep that mode, so signing published a `.nho` only
+  the packager could read. Both the repack and the copy into the repository
+  now normalise it to 0644.
 - **GPG is non-interactive.** Every call has `--batch --yes --no-tty`, the
   configured passphrase file is passed with `--pinentry-mode loopback`, and the
   fake records any "Overwrite?" question in a separate log (the defective code
@@ -214,10 +218,10 @@ hanging it.
   signatures of the previous run are removed instead of being left stale, and
   the exit status stays 0. That is the chosen policy: warn and publish, never
   block on a pinentry and never claim a signature that was not made.
-- **The defects are written down as tests.** Three mutants restore the
+- **The defects are written down as tests.** Four mutants restore the
   interactive `gpg` call, the old "is it signed?" check over the extraction
-  directory, and the unconditional "Signed." message, and each is asserted to
-  reproduce its damage.
+  directory, the unconditional "Signed." message, and the missing chmod after
+  the repack and the copy. Each is asserted to reproduce its damage.
 
 ## What `check-retired-metadata.sh` covers
 
@@ -619,6 +623,7 @@ would fail if the fix were reverted. The mutant is applied to the copy in
 | `pre-sign-interactive` | `gpg` without `--batch`/`--yes` in `crypto_sign_file()` | `check-repo-signing.sh` |
 | `pre-sign-resign` | looking for a signature in the extraction directory instead of the `.nho` | `check-repo-signing.sh` |
 | `pre-sign-silent` | claiming "Signed." without checking that a signature exists | `check-repo-signing.sh` |
+| `pre-sign-mode-600` | the 0600 `mktemp`/`cp` mode surviving the repack and the copy | `check-repo-signing.sh` |
 | `pre-explicit-tar-opts` | the old-style `cp` bundling after `-C` | `check-package-compress.sh` |
 | `pre-compress-guard` | no `PIPESTATUS` check, no refusal of an empty archive | `check-package-compress.sh` |
 | `pre-split-double-search` | the extra `build_search_for_files` in both split loops | `check-package-compress.sh` |
