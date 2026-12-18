@@ -65,7 +65,16 @@ sed -i 's/.*CONFIG_STATIC.*/CONFIG_STATIC=y/' .config || true
 # Avoid auto-linking of libatomic: on some toolchains (e.g. GCC 16 + arch
 # musl-gcc specs) the driver emits a broken -latomic merge that kills the
 # static link; musl post-libc has all atomics built in, so it is unneeded.
-sed -i 's/^CONFIG_EXTRA_CFLAGS=.*/CONFIG_EXTRA_CFLAGS="-fno-link-libatomic"/' .config || true
+BB_EXTRA_CFLAGS="-fno-link-libatomic"
+
+# musl-gcc builds with -nostdinc and only sees musl's headers, so kernel UAPI
+# headers (linux/kd.h, linux/fs.h, mtd/mtd-user.h, ...) are invisible and
+# applets such as kbd_mode, tune2fs or flashcp fail to compile. Use
+# -idirafter (not -I): musl headers still win, and /usr/include is consulted
+# only for headers musl does not provide. -I would let glibc headers shadow
+# musl's and produce a broken static binary.
+BB_EXTRA_CFLAGS="${BB_EXTRA_CFLAGS} -idirafter /usr/include"
+sed -i "s|^CONFIG_EXTRA_CFLAGS=.*|CONFIG_EXTRA_CFLAGS=\"${BB_EXTRA_CFLAGS}\"|" .config || true
 
 # Resolve any new config options
 yes "" | make oldconfig
