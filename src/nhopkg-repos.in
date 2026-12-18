@@ -72,6 +72,39 @@ if [[ -f "${NHOPKG_NHOID_LIB}" ]]; then
 fi
 
 #==============================================================================
+# Section: signing helpers
+#==============================================================================
+# Repack a signed .nho. The old "cd "$tmp" && tar cp * > "$pkg"" wrote to a
+# relative path inside the temp directory, so the published archive was the
+# original, unsigned one; when the path was absolute it still dropped nhoid
+# because only data.tar.zst had been extracted. Write to an absolute temporary
+# file first and keep every member that was extracted.
+_nh_repack_signed() {
+	local pkg="$1" dir="$2" parent base abs tmp
+	parent="$(cd "$(dirname "${pkg}")" 2>/dev/null && pwd)" || return 1
+	base="$(basename "${pkg}")"
+	abs="${parent}/${base}"
+	tmp="$(mktemp "${dir}/.repacked.XXXXXX")" || return 1
+	if ! ( cd "${dir}" && tar cp * > "${tmp}" ); then
+		rm -f "${tmp}"
+		return 1
+	fi
+	if ! mv -f "${tmp}" "${abs}"; then
+		rm -f "${tmp}"
+		return 1
+	fi
+	return 0
+}
+
+# Extract the two members a signed .nho must keep: the payload and its nhoid.
+_nh_extract_for_signing() {
+	local pkg="$1" dir="$2"
+	tar xf "${pkg}" -C "${dir}" data.tar.zst 2>/dev/null || return 1
+	tar xf "${pkg}" -C "${dir}" nhoid 2>/dev/null || true
+	return 0
+}
+
+#==============================================================================
 # Section: Usage
 #==============================================================================
 nhopkg_repos_usage() {
@@ -220,6 +253,8 @@ while [[ "${1}" != "--" ]]; do
 		--passphrase-file)
 			shift
 			SIGN_PASSPHRASE_FILE="--passphrase-file ${1}"
+			# The crypto library needs the path, not the gpg argument string.
+			NHOPKG_SIGN_PASSPHRASE_FILE="${1}"
 			shift
 		;;
 		--verify-incoming)
@@ -271,17 +306,20 @@ case "${NHOPKG_OPTION}" in
 		echogn " :: Signing:"
 		echo " $(basename "${SIGN_PACKAGE}")"
 
-		# Extract data.tar.zst from the .nho
+		# Keep the payload and the nhoid so the repacked archive stays usable.
 		pkg_dir=$(mktemp -d) || exit 1
-		tar xf "${SIGN_PACKAGE}" -C "${pkg_dir}" data.tar.zst 2>/dev/null || {
+		_nh_extract_for_signing "${SIGN_PACKAGE}" "${pkg_dir}" || {
 			echog " * Invalid package." >&2; rm -rf "${pkg_dir}"; exit 1
 		}
 
-		# Check if already signed
+		# Check the archive itself: a loop over pkg_dir could never see an
+		# existing signature.
 		has_sig=0
-		for sig in "${pkg_dir}"/signature*.gpg; do
-			[[ -f "${sig}" ]] && { has_sig=1; break; }
-		done
+		while IFS= read -r _sig_entry; do
+			case "${_sig_entry}" in
+				signature*.gpg) has_sig=1; break ;;
+			esac
+		done < <(tar tf "${SIGN_PACKAGE}" 2>/dev/null)
 
 		if [[ ${has_sig} -eq 1 ]]; then
 			echog " - Package already has a signature. Use --force to add another."
@@ -290,11 +328,16 @@ case "${NHOPKG_OPTION}" in
 		fi
 
 		# Sign
-		if crypto_sign_package_ext "${pkg_dir}/data.tar.zst" "${pkg_dir}" "${SIGN_KEY}"; then
+		if crypto_sign_package_ext "${pkg_dir}/data.tar.zst" "${pkg_dir}" "${SIGN_KEY}" &&
+			[[ -s "${pkg_dir}/signature.gpg" ]]; then
 			echog " --- Signature created: signature.gpg"
 
 			# Repack the .nho with the new signature
-			cd "${pkg_dir}" && tar cp * > "${SIGN_PACKAGE}" && cd "${CWD}"
+			if ! _nh_repack_signed "${SIGN_PACKAGE}" "${pkg_dir}"; then
+				echog " * Unable to repackage ${SIGN_PACKAGE}." >&2
+				rm -rf "${pkg_dir}"
+				exit 1
+			fi
 			echog " - Package signed: $(basename "${SIGN_PACKAGE}")"
 			rm -rf "${pkg_dir}"
 			exit 0
@@ -323,15 +366,18 @@ case "${NHOPKG_OPTION}" in
 			echogn " :: $(basename "${pkg}")..."
 
 			pkg_dir=$(mktemp -d) || continue
-			tar xf "${pkg}" -C "${pkg_dir}" data.tar.zst 2>/dev/null || {
+			_nh_extract_for_signing "${pkg}" "${pkg_dir}" || {
 				rm -rf "${pkg_dir}"; continue
 			}
 
-			# Check for existing signature
+			# The signature is a member of the archive, not of the
+			# extraction directory.
 			has_sig=0
-			for sig in "${pkg_dir}"/signature*.gpg; do
-				[[ -f "${sig}" ]] && { has_sig=1; break; }
-			done
+			while IFS= read -r _sig_entry; do
+				case "${_sig_entry}" in
+					signature*.gpg) has_sig=1; break ;;
+				esac
+			done < <(tar tf "${pkg}" 2>/dev/null)
 
 			if [[ ${has_sig} -eq 1 ]]; then
 				echo " already signed (skipped)"
@@ -342,8 +388,9 @@ case "${NHOPKG_OPTION}" in
 				continue
 			fi
 
-			if crypto_sign_package_ext "${pkg_dir}/data.tar.zst" "${pkg_dir}" "${SIGN_KEY}"; then
-				cd "${pkg_dir}" && tar cp * > "${pkg}" && cd "${CWD}"
+			if crypto_sign_package_ext "${pkg_dir}/data.tar.zst" "${pkg_dir}" "${SIGN_KEY}" &&
+				[[ -s "${pkg_dir}/signature.gpg" ]] &&
+				_nh_repack_signed "${pkg}" "${pkg_dir}"; then
 				echo " signed"
 				signed=$((signed + 1))
 			else
@@ -538,6 +585,7 @@ case "${NHOPKG_OPTION}" in
 	_nh_added=0
 	_nh_skipped=0
 	_nh_failed=0
+	_nh_unsigned=0
 	_nh_integrity_errors=0
 	_nh_stale=0
 	declare -a _NH_SKIPPED=()
@@ -685,27 +733,38 @@ case "${NHOPKG_OPTION}" in
 
 		# Sign package if it has no signature and signing is enabled
 		if [[ "${NHOPKG_SIGN_PACKAGES}" == "yes" && ${pkg_has_data} -eq 1 ]]; then
-			has_sig=0
 			if ! pkg_tmp=$(mktemp -d); then
 				echog " * Unable to create a temporary directory to sign the package." >&2
 				_nh_repo_skip "$pkgpath" "mktemp failed" "fail"
 				continue
 			fi
-			if ! tar xf "$pkgpath" -C "$pkg_tmp" data.tar.zst 2>/dev/null; then
+			if ! _nh_extract_for_signing "$pkgpath" "$pkg_tmp"; then
 				rm -rf "$pkg_tmp"
 				echog " * Unable to read data.tar.zst from the package." >&2
 				_nh_repo_skip "$pkgpath" "unreadable data.tar.zst" "fail"
 				continue
 			fi
-			for sig in "$pkg_tmp"/signature*.gpg; do
-				[[ -f "${sig}" ]] && { has_sig=1; break; }
-			done
+			# The signature is a member of the .nho, not of the extraction
+			# directory. Look at the archive so an already signed package is
+			# not signed again.
+			has_sig=0
+			while IFS= read -r _nh_sig_entry; do
+				case "${_nh_sig_entry}" in
+					signature*.gpg) has_sig=1; break ;;
+				esac
+			done < <(tar tf "$pkgpath" 2>/dev/null)
 
-			if [[ ${has_sig} -eq 0 ]]; then
+			if [[ ${has_sig} -eq 1 ]]; then
+				echog "   - Already signed."
+			else
 				echog "   - Signing package..."
-				if crypto_sign_package_ext "$pkg_tmp/data.tar.zst" "$pkg_tmp" "${SIGN_KEY}"; then
-					cd "$pkg_tmp" && tar cp * > "$pkgpath" && cd "$CWD"
+				if crypto_sign_package_ext "$pkg_tmp/data.tar.zst" "$pkg_tmp" "${SIGN_KEY}" &&
+					[[ -s "$pkg_tmp/signature.gpg" ]] &&
+					_nh_repack_signed "$pkgpath" "$pkg_tmp"; then
 					echog "   - Signed."
+				else
+					echog " *** WARNING: unable to sign ${meta_name}; publishing without signature." >&2
+					_nh_unsigned=$((_nh_unsigned + 1))
 				fi
 			fi
 			rm -rf "$pkg_tmp"
@@ -871,7 +930,9 @@ case "${NHOPKG_OPTION}" in
 		date -u +%s > "$repodir/lastsync"
 
 		# Sign repo metadata
-		crypto_sign_repo_metadata "${repodir}" "${SIGN_KEY}"
+		if ! crypto_sign_repo_metadata "${repodir}" "${SIGN_KEY}"; then
+			echog " *** WARNING: repository ${reponame} metadata published without a complete signature set." >&2
+		fi
 
 		# ---------- integrity check ----------
 		# A repository is only usable if every .nho sitting in it is
@@ -955,6 +1016,9 @@ case "${NHOPKG_OPTION}" in
 	cleanup_tmp_dir
 
 	echog " --- ${_nh_added} added, ${_nh_skipped} skipped, ${_nh_failed} failed."
+	if [[ ${_nh_unsigned} -gt 0 ]]; then
+		echog " --- ${_nh_unsigned} package(s) published without a signature." >&2
+	fi
 	if [[ ${_nh_stale} -gt 0 ]]; then
 		echog " ! ${_nh_stale} stale index entr(y/ies) with no .nho behind them." >&2
 		echog "   They advertise packages that cannot be downloaded. Re-adding the" >&2
