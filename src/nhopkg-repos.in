@@ -85,6 +85,9 @@ _nh_repack_signed() {
 	base="$(basename "${pkg}")"
 	abs="${parent}/${base}"
 	tmp="$(mktemp "${dir}/.repacked.XXXXXX")" || return 1
+	# mktemp creates a 0600 file and mv keeps that mode, so signing used to
+	# publish a .nho readable only by the packager.
+	chmod 0644 "${tmp}" || { rm -f "${tmp}"; return 1; }
 	if ! ( cd "${dir}" && tar cp * > "${tmp}" ); then
 		rm -f "${tmp}"
 		return 1
@@ -775,6 +778,13 @@ case "${NHOPKG_OPTION}" in
 		if ! cp "$pkgpath" "$repodir/"; then
 			echog " * Unable to copy the package into ${repo}." >&2
 			_nh_repo_skip "$pkgpath" "copy to ${repo} failed" "fail"
+			continue
+		fi
+		# An already signed source may still be 0600 from an older run; cp
+		# carries that mode over. Published packages are world-readable.
+		if ! chmod 0644 "${repodir}/$(basename "${pkgpath}")"; then
+			echog " * Unable to set permissions on $(basename "${pkgpath}")." >&2
+			_nh_repo_skip "$pkgpath" "chmod failed" "fail"
 			continue
 		fi
 
