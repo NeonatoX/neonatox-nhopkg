@@ -392,6 +392,59 @@ MUTANTS = {
          '\t\t\t\tsed -e "s@^${casefile}@@" -i "${NHOPKG_TMPDIR}/.${PKG_DISPLAY_NAME}-${pkgversion}-${pkgrevision}-installed.log" 2> /dev/null || true\n'
          '\t\t\t\tsed -e \'/^$/d\' -i "${NHOPKG_TMPDIR}/.${PKG_DISPLAY_NAME}-${pkgversion}-${pkgrevision}-installed.log" 2> /dev/null || true'),
     ],
+    # Signing mutants, used by check-repo-signing.sh. The first one lives in
+    # libnhopkg_crypto, the other two in nhopkg-repos.
+    #
+    # Without --batch/--yes a gpg that finds an existing .asc asks on the
+    # terminal. Its question goes to stderr, which used to be redirected to
+    # /dev/null, so the run just sat there.
+    "pre-sign-interactive": [
+        ('\tcrypto_sign_key_usable "${key}" || return 1\n'
+         '\n'
+         '\tcrypto_gpg_sign_opts\n'
+         '\tlocal _csf_err\n'
+         '\t_csf_err=$(gpg "${CRYPTO_GPG_SIGN_OPTS[@]}" --default-key "${key}" \\\n'
+         '\t\t--detach-sign --armor --output "${output}" "${file}" 2>&1 >/dev/null)\n'
+         '\tif [[ $? -eq 0 && -s "${output}" ]]; then\n'
+         '\t\treturn 0\n'
+         '\tfi\n'
+         '\t# Never leave a stale .asc behind: it would verify against the old data.\n'
+         '\trm -f "${output}"\n'
+         "\t[[ -n \"${_csf_err}\" ]] && echog \" *** GPG signing failed for $(basename \"${file}\"): ${_csf_err%%$'\\n'*}\" >&2\n"
+         '\treturn 1\n',
+         '\tgpg --default-key "${key}" --detach-sign --armor \\\n'
+         '\t\t--output "${output}" "${file}" 2>/dev/null || return 1\n'
+         '\treturn 0\n'),
+    ],
+    # The old detection loop looked in the extraction directory, which only
+    # ever held data.tar.zst, so an already signed .nho was signed again.
+    "pre-sign-resign": [
+        ('\t\t\thas_sig=0\n'
+         '\t\t\twhile IFS= read -r _nh_sig_entry; do\n'
+         '\t\t\t\tcase "${_nh_sig_entry}" in\n'
+         '\t\t\t\t\tsignature*.gpg) has_sig=1; break ;;\n'
+         '\t\t\t\tesac\n'
+         '\t\t\tdone < <(tar tf "$pkgpath" 2>/dev/null)\n'
+         '\n'
+         '\t\t\tif [[ ${has_sig} -eq 1 ]]; then\n',
+         '\t\t\thas_sig=0\n'
+         '\t\t\tif [[ ${has_sig} -eq 1 ]]; then\n'),
+    ],
+    # A failed signature used to be indistinguishable from a successful one:
+    # "Signed." was printed, no warning, no count.
+    "pre-sign-silent": [
+        ('\t\t\t\tif crypto_sign_package_ext "$pkg_tmp/data.tar.zst" "$pkg_tmp" "${SIGN_KEY}" &&\n'
+         '\t\t\t\t\t[[ -s "$pkg_tmp/signature.gpg" ]] &&\n'
+         '\t\t\t\t\t_nh_repack_signed "$pkgpath" "$pkg_tmp"; then\n'
+         '\t\t\t\t\techog "   - Signed."\n'
+         '\t\t\t\telse\n'
+         '\t\t\t\t\techog " *** WARNING: unable to sign ${meta_name}; publishing without signature." >&2\n'
+         '\t\t\t\t\t_nh_unsigned=$((_nh_unsigned + 1))\n'
+         '\t\t\t\tfi\n',
+         '\t\t\t\tif crypto_sign_package_ext "$pkg_tmp/data.tar.zst" "$pkg_tmp" "${SIGN_KEY}" || true; then\n'
+         '\t\t\t\t\techog "   - Signed."\n'
+         '\t\t\t\tfi\n'),
+    ],
 }
 
 for marker in MUTANTS.get(mutant, []):
@@ -430,6 +483,20 @@ setup_tool() {
 	export NHOPKG_TOOLCHAIN_LIB="${BUILDDIR}/src/libnhopkg_toolchain"
 	export NHOPKG_CRYPTO_LIB="${TOOLDIR}/crypto_stub"
 	export NHOPKG_SOURCES_LIB="${BUILDDIR}/src/libnhopkg_sources"
+}
+
+# setup_signing_crypto [mutant]
+# Use the generated crypto library instead of the no-op stub, so signing tests
+# exercise the real code. A mutant is applied to a copy under TOOLDIR, never to
+# the source or to the generated library.
+setup_signing_crypto() {
+	local mutant="${1:-clean}"
+	local src="${BUILDDIR}/src/libnhopkg_crypto"
+	local dst="${TOOLDIR}/crypto_signing"
+	[[ -f "${src}" ]] || die "not found: ${src}"
+	cp "${src}" "${dst}" || die "could not copy ${src} to ${dst}"
+	[[ "${mutant}" == "clean" ]] || apply_mutant_to "${dst}" "${mutant}"
+	export NHOPKG_CRYPTO_LIB="${dst}"
 }
 
 clean_workspace() { rm -rf "${WORK}"; mkdir -p "${WORK}"; }
