@@ -2,8 +2,10 @@
 
 Tests for nhopkg, run against the **real generated tools** from the build
 directory. There is no mock of the code under test: `tests/lib.sh` copies
-`builddir/src/nhopkg-repos` and only replaces the two gates that are not what
-is being tested, the root check and GPG.
+`builddir/src/nhopkg-repos` and only replaces the root check. GPG is stubbed
+by default; `check-repo-signing.sh` is the exception: it loads the real
+generated crypto library and stands in for `gpg` itself, so the signing code
+is exercised and its arguments can be inspected.
 
 ```sh
 tests/run-all.sh                        # everything
@@ -22,6 +24,7 @@ Logs of the tool's own output are written to `builddir/tests-tmp/logs/`.
 | `lib.sh` | Shared harness. Not a test. Build freshness, the tool under test, the crypto stub, reading a repository, assertions. |
 | `make-packages.sh` | Generates the `.nho` packages. Run on its own to look at them. |
 | `check-add-to-repo.sh` | Validation, rejection, and index consistency. |
+| `check-repo-signing.sh` | `-A` publishes real signatures: packages and metadata, updates, missing key, and no interactive `gpg`. |
 | `check-source-index.sh` | Source index: golden `nhoid` fixtures, offline generator and live GitLab collector against a REST stub (Etapas 0-2). |
 | `check-source-index-sync.sh` | `nhopkg -U` synchronising the optional source index from a local HTTP server (Etapa 3). |
 | `check-source-index-client.sh` | `nhopkg-src` querying the local index and `--get-source --from-index` (Etapa 4). |
@@ -176,6 +179,39 @@ counts and refs are direct observations rather than source-text assertions.
   an empty version, a shell metacharacter in the version. The batch keeps
   going, the valid package in it still goes in, and the exit status is 1.
 - **The audit catches what it was written for.** See "mutants" below.
+
+## What `check-repo-signing.sh` covers
+
+`nhopkg-repos -A` with signing enabled. The tool and `libnhopkg_crypto` are the
+real generated ones; a logging `gpg` stand-in writes signatures carrying the
+SHA256 of the signed data, so the test can verify them with the real
+`crypto_verify_file()` without needing a secret key. Every run has `stdin` from
+`/dev/null` under `timeout`, so a hidden prompt fails the test instead of
+hanging it.
+
+- **A first batch is really signed.** Each `.nho` carries `signature.gpg`
+  matching its `data.tar.zst` (including the file name with a space), and all
+  four metadata files have a matching `.asc`. The crypto library verifies both
+  kinds of signature. This also pins the repack: writing to a relative
+  `$pkgpath` after `cd` into a temp dir left the original, unsigned `.nho`
+  published, and extracting only `data.tar.zst` dropped `nhoid` from it.
+- **GPG is non-interactive.** Every call has `--batch --yes --no-tty`, the
+  configured passphrase file is passed with `--pinentry-mode loopback`, and the
+  fake records any "Overwrite?" question in a separate log (the defective code
+  hid it by redirecting stderr to `/dev/null`). No prompt is ever recorded on a
+  working run, including an update that regenerates existing `.asc` files.
+- **An existing signature is respected.** A package that already carries
+  `signature.gpg` is reported as "Already signed." and is not signed again;
+  only the new package and the four metadata files are signed.
+- **A missing key publishes without a signature.** The warning names the
+  package, the summary counts it, no signing is attempted at all, the metadata
+  signatures of the previous run are removed instead of being left stale, and
+  the exit status stays 0. That is the chosen policy: warn and publish, never
+  block on a pinentry and never claim a signature that was not made.
+- **The defects are written down as tests.** Three mutants restore the
+  interactive `gpg` call, the old "is it signed?" check over the extraction
+  directory, and the unconditional "Signed." message, and each is asserted to
+  reproduce its damage.
 
 ## What `check-retired-metadata.sh` covers
 
@@ -573,6 +609,9 @@ would fail if the fix were reverted. The mutant is applied to the copy in
 |---|---|---|
 | `pre-fase1` | the `name-*` purge globs | `check-add-to-repo.sh` |
 | `pre-fase2a` | retiring a version without purging its index metadata | `check-retired-metadata.sh` |
+| `pre-sign-interactive` | `gpg` without `--batch`/`--yes` in `crypto_sign_file()` | `check-repo-signing.sh` |
+| `pre-sign-resign` | looking for a signature in the extraction directory instead of the `.nho` | `check-repo-signing.sh` |
+| `pre-sign-silent` | claiming "Signed." without checking that a signature exists | `check-repo-signing.sh` |
 | `pre-explicit-tar-opts` | the old-style `cp` bundling after `-C` | `check-package-compress.sh` |
 | `pre-compress-guard` | no `PIPESTATUS` check, no refusal of an empty archive | `check-package-compress.sh` |
 | `pre-split-double-search` | the extra `build_search_for_files` in both split loops | `check-package-compress.sh` |
@@ -591,7 +630,8 @@ would fail if the fix were reverted. The mutant is applied to the copy in
 
 `setup_tool <mutant>` in `lib.sh` applies a mutant to `nhopkg-repos`;
 `apply_mutant_to <file> <mutant>` applies one to any other copy, which is what
-the client's mutants use. Their markers are exact lines of the source, so
+the client's mutants and `setup_signing_crypto <mutant>` use. Their markers are
+exact lines of the source, so
 **reformatting those lines breaks the mutants**: the harness stops with a
 message naming the marker instead of failing the test for an unrelated reason.
 If that happens, update the marker in `lib.sh`.
@@ -617,6 +657,11 @@ against a stale binary reports a working fix as a broken one. `ensure_build` in
   that remote filename from the `# OS:`/`# Arch:` fields in the index
   (`libnhopkg_udepsys.in:674`). The `repo/<repo>/packages/` directory the
   client uses holds the *unpacked* index, the plain nhoid files, not payloads.
+- **Real GPG keys and pinentry.** `check-repo-signing.sh` exercises the real
+  crypto code but stands in for `gpg`, so key generation, a real loopback
+  passphrase and a real keyring are not covered. The same goes for the
+  non-interactive guard in `crypto_generate_key()`: it is exercised as code,
+  not with a broken or closed stdin.
 - **`nhouser`, `nhopicker`** and the overlay tool: no tests yet. `nhoget` is
   covered only for the Git source fallback and its archive URL mapping
   (`check-nhoget-git-fallback.sh`); downloads, resume and the other backends
@@ -644,7 +689,8 @@ against a stale binary reports a working fix as a broken one. `ensure_build` in
 
 1. Put it in `check-<what-it-checks>.sh` and source `lib.sh`.
 2. `clean_workspace`, `ensure_build`, `setup_tool clean`, then generate packages
-   with `make-packages.sh` if you need them.
+   with `make-packages.sh` if you need them. Use `setup_signing_crypto clean`
+   instead of `write_crypto_stub` when the crypto code itself is under test.
 3. Use the assertions (`assert_status`, `assert_contains`, `assert_in_list`,
    `assert_file`, ...) and end with `exit "$(t_summary)"`.
 4. Run it. Then make sure it fails when it should: break the tool, or use a
