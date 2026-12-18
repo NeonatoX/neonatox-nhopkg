@@ -34,6 +34,33 @@ CRYPTO_GPG_AVAILABLE=0
 command -v gpg &>/dev/null && CRYPTO_GPG_AVAILABLE=1
 
 #==============================================================================
+# Section: non-interactive signing helpers
+#==============================================================================
+# A repository tool must never wait for a pinentry or for an "overwrite?"
+# answer. Build the GPG options once and use them on every signing call.
+crypto_gpg_sign_opts()
+{
+	CRYPTO_GPG_SIGN_OPTS=(--batch --yes --no-tty)
+	local passphrase_file="${NHOPKG_SIGN_PASSPHRASE_FILE:-}"
+	[[ -n "${passphrase_file}" ]] && \
+		CRYPTO_GPG_SIGN_OPTS+=(--pinentry-mode loopback --passphrase-file "${passphrase_file}")
+	return 0
+}
+
+# Fail fast when there is no usable secret key. An interactive gpg would sit
+# waiting for a pinentry, and with stderr redirected the reason was invisible.
+crypto_sign_key_usable()
+{
+	local key="${1:-${NHOPKG_SIGN_KEY}}"
+	[[ ${CRYPTO_GPG_AVAILABLE} -eq 1 ]] || return 1
+	[[ -n "${key}" ]] || return 1
+
+	crypto_gpg_sign_opts
+	gpg "${CRYPTO_GPG_SIGN_OPTS[@]}" --with-colons --list-secret-keys "${key}" 2>/dev/null |
+		grep -q '^sec'
+}
+
+#==============================================================================
 # crypto_init_keyring()
 # Description: Auto-initializes trusted GPG keyring from default public key.
 # Parameters: none
@@ -49,7 +76,7 @@ crypto_init_keyring()
 
 	mkdir -p "${TRUSTED_KEYS_DIR}"
 	echog " --- Initializing trusted keyring..."
-	if gpg --homedir "${TRUSTED_KEYS_DIR}" --import "${DEFAULT_PUBKEY}" &>/dev/null; then
+	if gpg --homedir "${TRUSTED_KEYS_DIR}" --batch --yes --import "${DEFAULT_PUBKEY}" &>/dev/null; then
 		echog " --- Trusted keyring initialized."
 		return 0
 	else
@@ -130,16 +157,21 @@ crypto_sign_package()
 	[[ "${NHOPKG_SIGN_PACKAGES}" == "yes" ]] || return 0
 	[[ ${CRYPTO_GPG_AVAILABLE} -eq 1 ]] || return 0
 	[[ -f "${NHOPKG_TMPDIR}/data.tar.zst" ]] || return 0
+	crypto_sign_key_usable "${NHOPKG_SIGN_KEY}" || return 1
 
 	echog " --- Signing package with GPG..."
-	if gpg --default-key "${NHOPKG_SIGN_KEY}" --detach-sign --armor \
-		"${NHOPKG_TMPDIR}/data.tar.zst" 2>/dev/null; then
+	crypto_gpg_sign_opts
+	local _csp_err
+	_csp_err=$(gpg "${CRYPTO_GPG_SIGN_OPTS[@]}" --default-key "${NHOPKG_SIGN_KEY}" \
+		--detach-sign --armor "${NHOPKG_TMPDIR}/data.tar.zst" 2>&1 >/dev/null)
+	if [[ $? -eq 0 && -s "${NHOPKG_TMPDIR}/data.tar.zst.asc" ]]; then
 		mv "${NHOPKG_TMPDIR}/data.tar.zst.asc" "${NHOPKG_TMPDIR}/signature.gpg"
 		return 0
-	else
-		echog " *** WARNING: Failed to sign package. Continuing without signature." >&2
-		return 1
 	fi
+	rm -f "${NHOPKG_TMPDIR}/data.tar.zst.asc"
+	[[ -n "${_csp_err}" ]] && echog " *** GPG signing failed: ${_csp_err%%$'\n'*}" >&2
+	echog " *** WARNING: Failed to sign package. Continuing without signature." >&2
+	return 1
 }
 
 #==============================================================================
@@ -159,11 +191,20 @@ crypto_sign_package_ext()
 
 	[[ ${CRYPTO_GPG_AVAILABLE} -eq 1 ]] || return 1
 	[[ -f "${data_tar}" ]] || return 1
+	crypto_sign_key_usable "${key}" || return 1
 
-	if gpg --default-key "${key}" --detach-sign --armor "${data_tar}" 2>/dev/null; then
+	crypto_gpg_sign_opts
+	local _cse_err
+	_cse_err=$(gpg "${CRYPTO_GPG_SIGN_OPTS[@]}" --default-key "${key}" \
+		--detach-sign --armor "${data_tar}" 2>&1 >/dev/null)
+	if [[ $? -eq 0 && -s "${data_tar}.asc" ]]; then
 		mv "${data_tar}.asc" "${out_dir}/signature.gpg"
 		return 0
 	fi
+	# A failed update must not leave a signature that no longer matches the
+	# data that is about to be published.
+	rm -f "${data_tar}.asc" "${out_dir}/signature.gpg"
+	[[ -n "${_cse_err}" ]] && echog " *** GPG signing failed: ${_cse_err%%$'\n'*}" >&2
 	return 1
 }
 
@@ -184,9 +225,19 @@ crypto_sign_file()
 
 	[[ ${CRYPTO_GPG_AVAILABLE} -eq 1 ]] || return 1
 	[[ -f "${file}" ]] || return 1
+	crypto_sign_key_usable "${key}" || return 1
 
-	gpg --default-key "${key}" --detach-sign --armor \
-		--output "${output}" "${file}" 2>/dev/null
+	crypto_gpg_sign_opts
+	local _csf_err
+	_csf_err=$(gpg "${CRYPTO_GPG_SIGN_OPTS[@]}" --default-key "${key}" \
+		--detach-sign --armor --output "${output}" "${file}" 2>&1 >/dev/null)
+	if [[ $? -eq 0 && -s "${output}" ]]; then
+		return 0
+	fi
+	# Never leave a stale .asc behind: it would verify against the old data.
+	rm -f "${output}"
+	[[ -n "${_csf_err}" ]] && echog " *** GPG signing failed for $(basename "${file}"): ${_csf_err%%$'\n'*}" >&2
+	return 1
 }
 
 #==============================================================================
@@ -287,24 +338,35 @@ crypto_sign_repo_metadata()
 	local key="${2:-${NHOPKG_SIGN_KEY}}"
 
 	[[ "${NHOPKG_SIGN_REPO_METADATA}" == "yes" ]] || return 0
-	[[ ${CRYPTO_GPG_AVAILABLE} -eq 1 ]] || return 0
 	[[ -d "${repo_dir}" ]] || return 0
+	if [[ ${CRYPTO_GPG_AVAILABLE} -ne 1 ]] || ! crypto_sign_key_usable "${key}"; then
+		# Signatures of a previous run no longer match the files just written.
+		rm -f "${repo_dir}"/*.asc
+		echog " *** WARNING: no usable GPG key; repository metadata left unsigned." >&2
+		return 1
+	fi
 
-	local signed=0
+	local signed=0 failed=0
 	for meta_file in "${repo_dir}"/*.zst; do
 		[[ -f "${meta_file}" ]] || continue
 		if crypto_sign_file "${meta_file}" "${key}"; then
 			signed=$((signed + 1))
+		else
+			failed=$((failed + 1))
 		fi
 	done
 
 	if [[ -f "${repo_dir}/lastsync" ]]; then
 		if crypto_sign_file "${repo_dir}/lastsync" "${key}"; then
 			signed=$((signed + 1))
+		else
+			failed=$((failed + 1))
 		fi
 	fi
 
 	[[ ${signed} -gt 0 ]] && echog " --- Repository metadata signed (${signed} files)."
+	[[ ${failed} -gt 0 ]] && echog " *** WARNING: ${failed} metadata file(s) left unsigned." >&2
+	[[ ${failed} -eq 0 ]] || return 1
 	return 0
 }
 
@@ -336,10 +398,20 @@ crypto_generate_key()
 		shift
 	done
 
-	[[ -z "${key_id}" ]] && read -r -p "Key email/ID: " key_id
-	[[ -z "${key_name}" ]] && read -r -p "Full name: " key_name
-	[[ -z "${key_id}" ]] && { echog " * Key ID is required." >&2; return 1; }
-	[[ -z "${key_name}" ]] && key_name="${key_id}"
+	# In batch mode there is nobody to answer a prompt: fail with a reason
+	# instead of blocking on stdin.
+	if [[ -n "${batch}" ]]; then
+		[[ -z "${key_id}" ]] && {
+			echog " *** Key ID is required in batch mode (use --key-id)." >&2
+			return 1
+		}
+		[[ -z "${key_name}" ]] && key_name="${key_id}"
+	else
+		[[ -z "${key_id}" ]] && read -r -p "Key email/ID: " key_id
+		[[ -z "${key_name}" ]] && read -r -p "Full name: " key_name
+		[[ -z "${key_id}" ]] && { echog " * Key ID is required." >&2; return 1; }
+		[[ -z "${key_name}" ]] && key_name="${key_id}"
+	fi
 
 	local tmpdir
 	tmpdir=$(mktemp -d) || return 1
@@ -357,10 +429,13 @@ crypto_generate_key()
 		%echo Key generation done.
 	EOF
 
-	local batch_opt="--batch"
-	[[ -n "${passphrase_file}" ]] && batch_opt="${batch_opt} --passphrase-file ${passphrase_file}"
+	local -a batch_opts=(--batch --no-tty)
+	[[ -n "${passphrase_file}" ]] && \
+		batch_opts+=(--pinentry-mode loopback --passphrase-file "${passphrase_file}")
+	[[ -n "${NHOPKG_SIGN_PASSPHRASE_FILE:-}" && -z "${passphrase_file}" ]] && \
+		batch_opts+=(--pinentry-mode loopback --passphrase-file "${NHOPKG_SIGN_PASSPHRASE_FILE}")
 
-	if gpg ${batch_opt} --gen-key --batch "${tmpdir}/batch-config" 2>/dev/null; then
+	if gpg "${batch_opts[@]}" --gen-key --batch "${tmpdir}/batch-config" 2>/dev/null; then
 		echog " --- Key generated: ${key_id}"
 		rm -rf "${tmpdir}"
 		return 0
@@ -407,7 +482,7 @@ crypto_import_key()
 	[[ -f "${key_file}" ]] || { echog " * Key file not found: ${key_file}" >&2; return 1; }
 
 	mkdir -p "${NHOPKG_TRUSTED_KEYS_DIR}"
-	if gpg --homedir "${NHOPKG_TRUSTED_KEYS_DIR}" --import "${key_file}" 2>/dev/null; then
+	if gpg --homedir "${NHOPKG_TRUSTED_KEYS_DIR}" --batch --yes --import "${key_file}" 2>/dev/null; then
 		local fp
 		fp=$(gpg --homedir "${NHOPKG_TRUSTED_KEYS_DIR}" --with-colons --list-keys 2>/dev/null | grep '^pub' | head -1 | cut -d: -f5)
 		echog " --- Key imported: ${fp:-unknown}"
