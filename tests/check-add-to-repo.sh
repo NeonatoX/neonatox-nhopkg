@@ -97,6 +97,30 @@ assert_in_list "$(packages_index "${R2}/extra")" "goodpkg-1.0-n27" \
 	"the valid package in the hostile batch is indexed"
 
 # ---------------------------------------------------------------------------
+head1 "a corrupt .nho in the repo is reported, not left to grep on stdin"
+# ---------------------------------------------------------------------------
+
+# An empty .nho makes the awk that reads its nhoid print "--". That used to
+# pass the guard, and "grep -qxF -- file" then had no pattern and waited for
+# input on stdin. The timeout makes a regression fail instead of hanging the
+# suite.
+R4="${REPOS}/corrupt-on-disk"
+mkdir -p "${R4}/extra" "${LOGS}"
+: > "${R4}/extra/nhopkg-2.3.0-n27.linux-x86_64.nho"
+out=$(cd "${PKGDIR}" && timeout 30 "${TOOLDIR}/nhopkg-repos" -o "${R4}" \
+	-A beta-2.0-n27.linux-x86_64.nho </dev/null 2>&1); rc=$?
+printf '%s\n' "${out}" > "${LOGS}/add-corrupt-on-disk.log"
+
+assert_status 1 "${rc}" "exit 1: the corrupt package is an integrity error"
+assert_contains "${out}" \
+	"nhopkg-2.3.0-n27.linux-x86_64.nho: unreadable nhoid, cannot be indexed" \
+	"the corrupt package is named and rejected"
+assert_missing "${out}" "-- is not in core.packages.tar.zst" \
+	"the empty id is never used as a grep pattern"
+assert_contains "${out}" "Repository integrity check FAILED" \
+	"the run fails instead of publishing a broken repository"
+
+# ---------------------------------------------------------------------------
 head1 "the audit catches the defect it was written for (pre-fase1 mutant)"
 # ---------------------------------------------------------------------------
 
@@ -115,5 +139,27 @@ assert_contains "${out}" "alpha-devel-1.0-n27 is not in core.packages.tar.zst" \
 	"the audit names the package that went missing from the index"
 assert_contains "${out}" "Repository integrity check FAILED" \
 	"the audit fails the run instead of warning"
+
+# ---------------------------------------------------------------------------
+head1 "the corrupt-package case catches the defect (pre-grep-no-ddash mutant)"
+# ---------------------------------------------------------------------------
+
+# The mutant restores both the missing leading-dash guard and the grep without
+# "--". stdin is closed so the buggy grep fails immediately instead of waiting
+# forever, and the audit then reports the empty id as a missing package: proof
+# that the assertion above is not vacuous.
+setup_tool pre-grep-no-ddash
+R5="${REPOS}/mutant-corrupt"
+mkdir -p "${R5}/extra"
+: > "${R5}/extra/nhopkg-2.3.0-n27.linux-x86_64.nho"
+out=$(cd "${PKGDIR}" && timeout 30 "${TOOLDIR}/nhopkg-repos" -o "${R5}" \
+	-A beta-2.0-n27.linux-x86_64.nho </dev/null 2>&1); rc=$?
+printf '%s\n' "${out}" > "${LOGS}/add-mutant-corrupt.log"
+
+assert_status 1 "${rc}" "exit 1 with the old grep"
+assert_contains "${out}" "-- is not in core.packages.tar.zst" \
+	"the old code uses the empty id as a grep pattern"
+assert_missing "${out}" "unreadable nhoid, cannot be indexed" \
+	"the old code does not reject the corrupt id"
 
 exit "$(t_summary)"

@@ -163,6 +163,17 @@ MUTANTS = {
         ('>> "$NHOPKG_TMPDIR/$repo/retired"',
          '> /dev/null  # mutant: retirement leaves the metadata behind'),
     ],
+    # A corrupt .nho yields the id "--" from awk. Without the leading-dash
+    # guard and the "--" before the grep pattern, grep reads stdin instead of
+    # the index and the run sits there waiting for an answer.
+    "pre-grep-no-ddash": [
+        ('\t\t\tif [[ -z "${_nh_chk_id}" || "${_nh_chk_id}" == -* ]]; then',
+         '\t\t\tif [[ -z "${_nh_chk_id}" || "${_nh_chk_id}" == "-" ]]; then'),
+        ('\t\t\tgrep -qxF -- "${_nh_chk_id}" "${_nh_chk_dir}/packages" || {',
+         '\t\t\tgrep -qxF "${_nh_chk_id}" "${_nh_chk_dir}/packages" || {'),
+        ('\t\t\t\tgrep -qxF -- "${_nh_chk_id}" "${_nh_chk_dir}/files" || {',
+         '\t\t\t\tgrep -qxF "${_nh_chk_id}" "${_nh_chk_dir}/files" || {'),
+    ],
     # The three below are in src/nhopkg.in, the client's build path.
     #
     # "tar -C dir cp --files-from=..." relies on the old-style bundling of -c
