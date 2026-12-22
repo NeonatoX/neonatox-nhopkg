@@ -246,7 +246,7 @@ dep_check_conflicts() {
 	done < "$_ud_tmp"
 	rm -f "$_ud_tmp"
 	
-	[[ ${#conflicts_specs[@]} -eq 0 ]] && return 0
+	[[ ${#conflicts_specs[@]} -eq 0 && ${#replaces_list[@]} -eq 0 ]] && return 0
 	
 	echog " - Checking for conflicts..."
 	REPLACES_PACKAGE=""
@@ -305,6 +305,20 @@ dep_check_conflicts() {
 			done
 		done
 	done
+
+	# Bare Replaces: (no matching Conflicts: entry required) remove installed target.
+	if [[ -z "$REPLACES_PACKAGE" && ${#replaces_list[@]} -gt 0 ]]; then
+		for replace_spec in "${replaces_list[@]}"; do
+			_dep_parse_spec "$replace_spec"
+			local name="$DEP_PARSED_NAME"
+			[[ -z "$name" ]] && continue
+			if [[ -f "${ROOT_PKG_STATE_DIR}/packages/${name}" ]]; then
+				echog "   ${new_pkgname} will REPLACE '${name}'"
+				REPLACES_PACKAGE="$name"
+				break
+			fi
+		done
+	fi
 	
 	return 0
 }
