@@ -981,18 +981,41 @@ HOOK_SCRIPT
 	# -------------------------------------------------
 	# MODO NORMAL → ejecutar como siempre
 	# -------------------------------------------------
-	if [ "${VERBOSE_MODE}" = "yes" ]; then
-		if declare -f npostinstall${part:+_}${part} >/dev/null 2>&1; then
-			npostinstall${part:+_}${part}
+	# Resolve the hook against the nhoid of the package being installed, not
+	# against whatever functions are left in the shell: get_nhoid_data()
+	# sources into the global namespace, so a recipe or a dependency loaded
+	# earlier in the same run can leave a npostinstall_<part>() or
+	# npostinstall() behind that the current package does not define.
+	# In a source split build .nhoid is the recipe and nhoid already holds the
+	# generated binary nhoid, so look in .nhoid with the same precedence
+	# build_nhoid_to_bin() uses: npostinstall_<part>() -> npostinstall() ->
+	# noemptyfuncs.
+	local _hook_file="${NHOPKG_TMPDIR}/nhoid"
+	local _hook_name=""
+	if [[ -n "${part}" && -f "${NHOPKG_TMPDIR}/.nhoid" ]]; then
+		_hook_file="${NHOPKG_TMPDIR}/.nhoid"
+		if nhoid_has_function "npostinstall_${part}" "${_hook_file}"; then
+			_hook_name="npostinstall_${part}"
+		elif nhoid_has_function "npostinstall" "${_hook_file}"; then
+			_hook_name="npostinstall"
+		fi
+	elif nhoid_has_function "npostinstall" "${_hook_file}"; then
+		_hook_name="npostinstall"
+	fi
+
+	local _hook_def=""
+	if [[ -n "${_hook_name}" ]]; then
+		_hook_def="$(nhoid_extract_function "${_hook_name}" "npostinstall" "${_hook_file}")"
+	fi
+	if [[ -n "${_hook_def}" ]]; then
+		eval "${_hook_def}"
+		if [ "${VERBOSE_MODE}" = "yes" ]; then
+			npostinstall
 		else
-			noemptyfuncs
+			npostinstall &> /dev/null
 		fi
 	else
-		if declare -f npostinstall${part:+_}${part} >/dev/null 2>&1; then
-			npostinstall${part:+_}${part} &> /dev/null
-		else
-			noemptyfuncs
-		fi
+		noemptyfuncs
 	fi
 }
 
