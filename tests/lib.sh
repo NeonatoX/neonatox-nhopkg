@@ -469,6 +469,25 @@ MUTANTS = {
          '\t\t\t\t\techog "   - Signed."\n'
          '\t\t\t\tfi\n'),
     ],
+    # bin_install_setting_up() in src/nhopkg.in used to pick the hook with
+    # "declare -f npostinstall_${part}" against the shell's global function
+    # namespace. get_nhoid_data() sources every nhoid into that namespace, so
+    # (1) a split with no npostinstall_<part>() never ran the generic
+    # npostinstall() fallback that build_nhoid_to_bin() puts in the .nho, and
+    # (2) a recipe or dependency loaded earlier in the same run could leave a
+    # npostinstall_<part>() behind that the current split then executed.
+    "pre-split-postinstall-declare-f": [
+        ('\t# MODO NORMAL → ejecutar como siempre\n'
+         '\t# -------------------------------------------------\n',
+         '\t# MODO NORMAL → ejecutar como siempre\n'
+         '\t# -------------------------------------------------\n'
+         '\tif declare -f npostinstall${part:+_}${part} >/dev/null 2>&1; then\n'
+         '\t\tnpostinstall${part:+_}${part}\n'
+         '\telse\n'
+         '\t\tnoemptyfuncs\n'
+         '\tfi\n'
+         '\treturn 0\n'),
+    ],
 }
 
 for marker in MUTANTS.get(mutant, []):

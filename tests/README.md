@@ -633,6 +633,7 @@ would fail if the fix were reverted. The mutant is applied to the copy in
 | `pre-split-hook-mangling` | the `s|_${part}||g` header rewrite in the split hooks | `check-splits-scale.sh` |
 | `pre-split-field-regex` | the `grep "^# Group_${part}:"` per-part field lookup | `check-splits-scale.sh` |
 | `pre-split-installed-name` | the source-metadata reload before the split's installed check | `check-split-installed-check.sh` |
+| `pre-split-postinstall-declare-f` | `declare -f npostinstall_${part}` against the shell namespace instead of the nhoid | `check-splits-scale.sh` |
 | `pre-packaging-keep-installed` | the packaging guard in `check_if_installed_package()` | `check-packaging-no-host-writes.sh` |
 | `pre-packaging-install-deps` | the packaging guard at both dependency call sites | `check-packaging-no-host-writes.sh` |
 | `pre-packaging-shooter` | the packaging guard in `shooter_updates()` | `check-packaging-no-host-writes.sh` |

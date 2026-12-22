@@ -574,3 +574,181 @@ assert_eq "# Group_fooXbar:	DECOY-GROUP" "$(grep "^# Group_foo.bar:" "${SB}/.nho
 	"and the decoy comes first, so the old code shipped the wrong group"
 assert_eq "1" "$(field_run Group '' 'foo.bar' | wc -l)" \
 	"the helper returns one line instead"
+
+# ---------------------------------------------------------------------------
+# 7. Execution: bin_install_setting_up runs the per-part hook against its own nhoid
+# ---------------------------------------------------------------------------
+
+head1 "bin_install_setting_up runs the split hook, not a stale one"
+
+fn_body() { awk -v fn="$2" '$0 == fn "()" { g=1 } g { print } g && /^}$/ { exit }' "$1"; }
+SETUP_FN="$(fn_body "${TOOL_SRC}" bin_install_setting_up)"
+[[ -n "${SETUP_FN}" ]] ||
+	die "bin_install_setting_up was not found in ${TOOL_SRC}. If it moved,
+    update fn_body() here, otherwise nothing below is testing anything."
+
+exec_setup() { # <hookfile> [preload function body]
+	local hookfile="$1" preload="${2:-}"
+	SB="$(mktemp -d "${WORK}/splits.XXXXXX")"
+	rm -f "${SB}/marker"
+	cp "${hookfile}" "${SB}/.nhoid"
+	(
+		set +u
+		# shellcheck disable=SC1090
+		eval "$(nhoid_helpers "${NHOID_SRC}")"
+		echog() { printf '%s\n' "$*"; }
+		echogn() { printf '%s' "$*"; }
+		get_package_display_name() {
+			if [[ -n "${1:-}" ]]; then PKG_DISPLAY_NAME="${pkgname}-${1}"; else PKG_DISPLAY_NAME="${pkgname}"; fi
+		}
+		noemptyfuncs() { :; }
+		check_if_ok() { return 0; }
+		VERBOSE_MODE=yes
+		NHOPKG_NO_EXEC_HOOKS=
+		pkgname=foo; pkgversion=1.0; pkgrevision=1
+		pkgdescription="test package foo"
+		NHOPKG_TMPDIR="${SB}"
+		NHOID_VERSION=0.5
+		BUILD_ARCH=x86_64
+		PACKAGE_OS=linux
+		PACKAGE_SIZE=1
+		BUILD_TIME=0; BUILD_DATE=0; BUILD_HOST=localhost
+		PACKAGESHA256=deadbeef
+		export SB
+		eval "${preload}"
+		eval "${SETUP_FN}"
+		bin_install_setting_up "${part}" >/dev/null 2>&1
+	)
+	part=""
+	cat "${SB}/marker" 2>/dev/null || echo EMPTY
+}
+
+# A .nhoid where dev has its own hook: bin_install_setting_up dev must run it.
+make_nhoid_exec() { # <dir>
+	local dir="$1"
+	{
+		cat <<'EOF'
+#%NHO-0.5
+# Package Maintainer:	tester <tester@example.com>
+
+# Name:	foo
+# Version:	1.0
+# Release:	1
+# License:	GPL-2.0-only
+# Arch:	x86_64
+# Repository:	extra
+# Description:	test package foo
+
+nbuild() {
+    make
+}
+
+ninstall() {
+    make install
+}
+
+npostinstall() {
+    echo "GENERIC" > "$SB/marker"
+}
+
+npostremove() {
+    noemptyfuncs
+}
+
+ninstall_dev() {
+    make install-dev
+}
+
+npostinstall_dev() {
+    echo "DEV-HOOK" > "$SB/marker"
+}
+
+npostremove_dev() {
+    noemptyfuncs
+}
+EOF
+	} > "${dir}/.nhoid"
+}
+SB="$(mktemp -d "${WORK}/splits.XXXXXX")"
+make_nhoid_exec "${SB}"
+part=dev
+out="$(exec_setup "${SB}/.nhoid")"
+assert_eq "DEV-HOOK" "${out}" "the per-part npostinstall_dev() is executed"
+
+# Same nhoid, but the dev part has no own hook: must fall back to generic.
+SB="$(mktemp -d "${WORK}/splits.XXXXXX")"
+cat > "${SB}/.nhoid" <<'EOF'
+#%NHO-0.5
+# Package Maintainer:	tester <tester@example.com>
+
+# Name:	foo
+# Version:	1.0
+# Release:	1
+# License:	GPL-2.0-only
+# Arch:	x86_64
+# Repository:	extra
+# Description:	test package foo
+
+nbuild() {
+    make
+}
+
+ninstall() {
+    make install
+}
+
+npostinstall() {
+    echo "GENERIC" > "$SB/marker"
+}
+
+npostremove() {
+    noemptyfuncs
+}
+
+ninstall_dev() {
+    make install-dev
+}
+EOF
+part=dev
+out="$(exec_setup "${SB}/.nhoid")"
+assert_eq "GENERIC" "${out}" "falls back to the generic npostinstall() when npostinstall_dev() is absent"
+
+# Stale npostinstall_dev() loaded from a previous package's nhoid: must not leak
+# into this package's split run. The shell namespace holds a stale npostinstall_dev()
+# but the current nhoid only defines the generic npostinstall().
+SB="$(mktemp -d "${WORK}/splits.XXXXXX")"
+cat > "${SB}/.nhoid" <<'EOF'
+#%NHO-0.5
+# Package Maintainer:	tester <tester@example.com>
+
+# Name:	foo
+# Version:	1.0
+# Release:	1
+# License:	GPL-2.0-only
+# Arch:	x86_64
+# Repository:	extra
+# Description:	test package foo
+
+nbuild() {
+    make
+}
+
+ninstall() {
+    make install
+}
+
+npostinstall() {
+    echo "GENERIC" > "$SB/marker"
+}
+
+npostremove() {
+    noemptyfuncs
+}
+
+ninstall_dev() {
+    make install-dev
+}
+EOF
+part=dev
+out="$(exec_setup "${SB}/.nhoid" 'npostinstall_dev() { echo "STALE" > "$SB/marker"; }')"
+assert_eq "GENERIC" "${out}" "a stale npostinstall_dev() from another package is not executed"
