@@ -41,6 +41,7 @@ Logs of the tool's own output are written to `builddir/tests-tmp/logs/`.
 | `check-packaging-no-host-writes.sh` | `--packaging` must not touch the live system: the installed package, the dependencies, the caches and the locate database. |
 | `check-self-provide.sh` | A runtime `Dep(post)` on a split built in the same run must resolve without aborting the build. |
 | `check-lock-in-chroot.sh` | `check_if_running()` must create the lock directory when `/var/lock` is a dangling symlink. |
+| `check-backup-config.sh` | `# Backup:` config-file preservation: a single listed path survives the backup/restore cycle; the documented multi-path and glob forms are asserted (currently exposes the reported bug). |
 | `run-all.sh` | Runs every `check-*.sh` and summarises. |
 
 Naming matters: the files are `check-*.sh`, not `test-*.sh`, because

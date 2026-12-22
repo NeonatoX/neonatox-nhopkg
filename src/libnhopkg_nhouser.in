@@ -66,13 +66,27 @@ _nhouser_create_user() {
 			${groups:+-G "$groups"} \
 			"$user"
 	else
+		# BusyBox: -G sets the primary group (not supplementary groups like
+		# shadow). Passing the group as a positional arg makes adduser try to
+		# auto-create a same-named user-group and fail when it already exists
+		# (e.g. systemd users: "uid '<gid>' in use"). See busybox adduser --help.
 		"${_nhouser_adduser[@]}" -D -H \
 			-u "$uid" \
 			${comment:+-g "$comment"} \
 			${home:+-h "$home"} \
 			${shell:+-s "$shell"} \
-			${groups:+-G "$groups"} \
-			"$user" ${group:+ "$group"}
+			${group:+-G "$group"} \
+			"$user" || return 1
+		# Supplementary groups: shadow accepts a comma-separated list via -G;
+		# BusyBox does not, so add them one by one.
+		if [ -n "$groups" ]; then
+			local g
+			local IFS=,
+			for g in $groups; do
+				[ -n "$g" ] || continue
+				"${_nhouser_addgroup[@]}" "$user" "$g" 2>/dev/null || true
+			done
+		fi
 	fi
 }
 
