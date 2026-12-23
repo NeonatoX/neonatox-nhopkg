@@ -220,7 +220,7 @@ nhopkg_toolchain_detect()
 		# Well-known cross compiler names (Debian/Ubuntu/Arch, musl, Buildroot).
 		case "${target}" in
 			aarch64)
-				candidates=(aarch64-linux-gnu-gcc aarch64-linux-musl-gcc aarch64-unknown-linux-gnu-gcc aarch64-buildroot-linux-gnu-gcc aarch64-buildroot-linux-musl-gcc)
+				candidates=(aarch64-linux-gnu-gcc aarch64-linux-musl-gcc aarch64-unknown-linux-gnu-gcc aarch64-buildroot-linux-gnu-gcc aarch64-buildroot-linux-musl-gcc aarch64-none-linux-gnu-gcc)
 				;;
 			x86_64-musl)
 				candidates=(x86_64-linux-musl-gcc musl-gcc)
@@ -229,7 +229,7 @@ nhopkg_toolchain_detect()
 				candidates=(riscv64-linux-gnu-gcc riscv64-unknown-linux-gnu-gcc riscv64-buildroot-linux-gnu-gcc)
 				;;
 			arm|armhf|armv7l)
-				candidates=(arm-linux-gnueabihf-gcc armv7l-linux-gnueabihf-gcc arm-buildroot-linux-gnueabihf-gcc)
+				candidates=(arm-linux-gnueabihf-gcc armv7l-linux-gnueabihf-gcc arm-buildroot-linux-gnueabihf-gcc arm-none-linux-gnueabihf-gcc)
 				;;
 		esac
 		if (( ${#candidates[@]} > 0 )); then
@@ -376,6 +376,14 @@ nhopkg_toolchain_setup()
 		NHOPKG_TOOLCHAIN_BASE_CFLAGS="${CFLAGS:-}"
 		NHOPKG_TOOLCHAIN_BASE_CXXFLAGS="${CXXFLAGS:-}"
 		NHOPKG_TOOLCHAIN_BASE_LDFLAGS="${LDFLAGS:-}"
+		# The configured -mtune value belongs to the host. Some target
+		# compilers reject it (for example armhf rejects -mtune=generic),
+		# so drop that exact flag and use the target compiler default.
+		if [[ -n "${NHOPKG_MACHINE:-}" ]]; then
+			local host_tune="-mtune=${NHOPKG_MACHINE}"
+			NHOPKG_TOOLCHAIN_BASE_CFLAGS="${NHOPKG_TOOLCHAIN_BASE_CFLAGS//$host_tune/}"
+			NHOPKG_TOOLCHAIN_BASE_CXXFLAGS="${NHOPKG_TOOLCHAIN_BASE_CXXFLAGS//$host_tune/}"
+		fi
 		NHOPKG_TOOLCHAIN_BASES_SAVED="yes"
 	fi
 	if [[ -n "${sysroot}" ]]; then
@@ -449,14 +457,33 @@ nhopkg_toolchain_setup()
 	local real_cmake="" real_meson=""
 	real_cmake=$(PATH="${NHOPKG_TOOLCHAIN_ORIG_PATH}" command -v cmake 2>/dev/null || true)
 	if [[ -n "${real_cmake}" ]]; then
-		printf '#!/bin/sh\nexec "%s" -DCMAKE_TOOLCHAIN_FILE="%s" "$@"\n' \
-			"${real_cmake}" "${cmake_tc}" > "${shim_dir}/cmake"
+		cat > "${shim_dir}/cmake" <<EOF
+#!/bin/sh
+# Inject the toolchain file only for configure-style invocations;
+# pass build/install invocations through unchanged.
+for __arg in "\$@"; do
+	case "\$__arg" in
+		--build|--install) exec "${real_cmake}" "\$@" ;;
+	esac
+done
+exec "${real_cmake}" -DCMAKE_TOOLCHAIN_FILE="${cmake_tc}" "\$@"
+EOF
 		chmod 0755 "${shim_dir}/cmake"
 	fi
 	real_meson=$(PATH="${NHOPKG_TOOLCHAIN_ORIG_PATH}" command -v meson 2>/dev/null || true)
 	if [[ -n "${real_meson}" ]]; then
-		printf '#!/bin/sh\nexec "%s" --cross-file "%s" "$@"\n' \
-			"${real_meson}" "${meson_cross}" > "${shim_dir}/meson"
+		cat > "${shim_dir}/meson" <<EOF
+#!/bin/sh
+case "\${1:-}" in
+	setup)
+		shift
+		exec "${real_meson}" setup --cross-file "${meson_cross}" "\$@" ;;
+	compile|install|test|dist|introspect|rewrite|init|wrap|subprojects|help|version)
+		exec "${real_meson}" "\$@" ;;
+	*)
+		exec "${real_meson}" --cross-file "${meson_cross}" "\$@" ;;
+esac
+EOF
 		chmod 0755 "${shim_dir}/meson"
 	fi
 	export PATH="${shim_dir}:${NHOPKG_TOOLCHAIN_ORIG_PATH}"

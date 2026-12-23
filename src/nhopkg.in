@@ -641,6 +641,11 @@ check_package_arch()
 	# Check arch of given package.
 	for arch in ${pkgarch};
 	do
+		# In packaging mode for another arch, accept the target arch too.
+		if [[ "${NHOPKG_PACKAGING:-}" = "yes" && -n "${NHOPKG_TARGET_ARCH:-}" && "${arch}" = "${NHOPKG_TARGET_ARCH}" ]]; then
+			VALID_ARCH="yes"
+			break
+		fi
 		case "${arch}" in
 			noarch|all|any)
 				# Package no have specific architecture.

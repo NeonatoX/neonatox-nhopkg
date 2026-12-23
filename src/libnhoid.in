@@ -317,6 +317,11 @@ build_nhoid_to_bin()
 	original_arch=$(grep "^# Arch:" "${NHOPKG_TMPDIR}/.nhoid" 2>/dev/null | awk -F'\t' '{print $2}' | tr -d '[:space:]')
 	if [[ "$part" == "doc" || "$part" == "docs" ]]; then
 		final_arch="any"
+	elif [[ "${NHOPKG_PACKAGING}" = "yes" && -n "${NHOPKG_TARGET_ARCH}" ]] \
+		 && ([[ "${original_arch}" == "noarch" ]] || [[ "${original_arch}" == "all" ]] || [[ "${original_arch}" == "any" ]]); then
+		# In cross-packaging mode, do not keep an arch-independent label for
+		# a package that is being built for a specific target architecture.
+		final_arch="${NHOPKG_TARGET_ARCH}"
 	elif [[ -n "${original_arch}" ]] && ([[ "${original_arch}" == "noarch" ]] || [[ "${original_arch}" == "all" ]] || [[ "${original_arch}" == "any" ]]); then
 		final_arch="${original_arch}"
 	elif [[ "${NHOPKG_PACKAGING}" = "yes" && -n "${NHOPKG_TARGET_ARCH}" ]]; then
